@@ -15,7 +15,7 @@ Counting stomata manually under a microscope is tedious, time-consuming, and pro
 
 **Our Goal:** Automate this process using Computer Vision to analyze batches of images in seconds. This repository contains a fully automated deep-learning pipeline that extracts stomatal counts, calculates density, and exports comprehensive Excel/CSV reports, eliminating the digital bottleneck of manual counting.
 
-<img width="857" height="686" alt="mermaid-diagram-guest-low" src="https://github.com/user-attachments/assets/45fe5a1d-68e6-41e0-ae60-1bdd2954a206" />
+<img width="429" height="343" alt="mermaid-diagram-guest-low" src="https://github.com/user-attachments/assets/45fe5a1d-68e6-41e0-ae60-1bdd2954a206" />
 
 
 ---
@@ -35,8 +35,7 @@ To teach the AI what to look for, a custom dataset was created:
 * **Hardware:** Trained locally on an Apple M4 Neural Engine / CPU.
 * **Performance:** While initial tests were fast but yielded low confidence, the final model was trained for 300 epochs, achieving a massive **Mean Average Precision (mAP50) of 99.5%**.
 
-<img width="512" height="384" alt="392-2" src="https://github.com/user-attachments/assets/9ff9e3f7-5a20-43ef-a73d-e32d48bba689" />
-
+<img width="600" height="300" alt="results" src="https://github.com/user-attachments/assets/12135f7d-85e0-46a7-a262-89913e51e32d" />
 
 ---
 
@@ -91,10 +90,9 @@ python count_stomata.py \
 ## 📊 Output Examples
 The script automatically generates raw, tidy, and wide-format CSV logs, alongside a multi-sheet Excel report with live formulas (no missing data is estimated). 
 
-| Experiment | Plant ID | Run 1 <br> Rep 1 | Run 1 <br> Rep 2 | Mean | Density <br> (/mm2) | 
-| :--- | :---: | :---: | :---: | :---: | :---: | 
-| Exp_A | 101 | 18 | 20 | 19.00 | 39.58 |
-| Exp_A | 102 | 22 |  | 22.00 | 45.83 |
+<img width="512" height="384" alt="392-2" src="https://github.com/user-attachments/assets/992b1b11-19d1-49aa-a11f-2b07abc5db3a" />
+<img width="840" height="371" alt="Screenshot 2026-08-06 at 2 00 36 PM" src="https://github.com/user-attachments/assets/21c667f5-1507-42ba-87c4-f46e61f4cd62" />
+
 
 ---
 
