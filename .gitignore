@@ -1,0 +1,27 @@
+Python caches
+
+pycache/
+*.py[cod]
+*$py.class
+
+Output directories
+
+runs/
+dataset/
+
+System files
+
+.DS_Store
+Thumbs.db
+
+Virtual environments
+
+venv/
+env/
+.venv/
+
+Log files and reports
+
+*.log
+*.csv
+*.xlsx
