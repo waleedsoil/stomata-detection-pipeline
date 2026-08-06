@@ -1,32 +1,48 @@
 <div align="center">
 
-# 🍃 Stomata Detection & Density Pipeline
+# 🍃 Automated Microscopic Stomata Detection
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![YOLOv8](https://img.shields.io/badge/YOLO-v8-yellow.svg)](https://ultralytics.com/)
-[![OpenPyXL](https://img.shields.io/badge/Report-OpenPyXL-green.svg)](https://openpyxl.readthedocs.io/)
+[![mAP50](https://img.shields.io/badge/mAP50-99.5%25-brightgreen.svg)]()
 
-*Automated stomata detection, density calculation, and comprehensive data reporting.*
+*Accelerating biological data extraction through deep learning and computer vision.*
 
 </div>
 
-## 📖 Project Context
-This repository contains the computational backend originally developed to process established nail-polish impression techniques[cite: 1]. It serves as a methodological stepping stone toward **StomaSnap**, a handheld, battery-powered edge-AI imager[cite: 2]. By replacing slow, destructive physical sampling with rapid in-field optical phenotyping, this project eliminates the labor-intensive tissue-sampling bottleneck entirely[cite: 2].
+## 📖 The Problem & Goal
+Counting stomata manually under a microscope is tedious, time-consuming, and prone to human fatigue. 
 
-<!-- DRAG AND DROP YOUR mermaid-diagram-guest-low.png IMAGE RIGHT BELOW THIS LINE -->
+**Our Goal:** Automate this process using Computer Vision to analyze batches of images in seconds. This repository contains a fully automated deep-learning pipeline that extracts stomatal counts, calculates density, and exports comprehensive Excel/CSV reports, eliminating the digital bottleneck of manual counting.
+
+<img width="857" height="686" alt="mermaid-diagram-guest-low" src="https://github.com/user-attachments/assets/45fe5a1d-68e6-41e0-ae60-1bdd2954a206" />
 
 
-## ✨ Features
-* **Batch Processing:** Runs a trained YOLOv8 model over an entire directory tree of leaf micrographs[cite: 1].
-* **Automated Counting:** Detects and counts stomata per image safely, continuing the batch even if single images fail[cite: 1].
-* **Density Calculation:** Aggregates replicates into per-plant and per-run stomatal densities (stomata per mm²)[cite: 1].
-* **Comprehensive Export:** Generates raw, tidy, and wide-format CSV logs[cite: 1].
-* **Formatted Excel Reports:** Automatically builds a multi-sheet Excel report with live formulas, ignoring missing replicates (no data is estimated)[cite: 1].
+---
 
-## ⚙️ Installation
+## 🔬 Methodology: From Scratch to Inference
 
-### Requirements
-The script requires `pandas`, `ultralytics`, and `openpyxl`[cite: 1]. 
+This guide outlines the complete workflow used to build and utilize this model, allowing anyone to replicate the process on their own datasets.
+
+### 1. The Approach (Data & Labeling)
+To teach the AI what to look for, a custom dataset was created:
+* Used `labelImg` to manually draw bounding boxes around target stomata.
+* Exported coordinates into the standard YOLO format (`.txt`).
+* Split the data carefully into training and validation sets to avoid the AI training on empty background images.
+
+### 2. Model Training & Tuning
+* **Model used:** YOLOv8 Nano (Ultralytics).
+* **Hardware:** Trained locally on an Apple M4 Neural Engine / CPU.
+* **Performance:** While initial tests were fast but yielded low confidence, the final model was trained for 300 epochs, achieving a massive **Mean Average Precision (mAP50) of 99.5%**.
+
+<img width="512" height="384" alt="392-2" src="https://github.com/user-attachments/assets/9ff9e3f7-5a20-43ef-a73d-e32d48bba689" />
+
+
+---
+
+## ⚙️ Installation & Setup
+
+The inference script requires `pandas`, `ultralytics`, and `openpyxl`. 
 
 ### Windows Setup
 ```cmd
@@ -46,38 +62,45 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## 🚀 Usage
+---
 
-Run the script via the command line[cite: 1]. Ensure your dataset and model weights are properly pathed.
+## 🚀 Usage (Automation)
+
+The model can now ingest unseen folders of images and instantly output formatted logs for data analysis. The confidence threshold is dialed to 25% by default to capture well-defined stomata.
+
+Run the script via your command line, pointing it to your own dataset and model weights:
 
 ```bash
 python count_stomata.py \
-    --model runs/detect/train-6/weights/best.pt \
-    --input dataset/unlabel \
-    --area 0.48 --conf 0.25 --imgsz 640
+    --model path/to/your/best.pt \
+    --input path/to/your/unlabeled/images \
+    --area 0.48 \
+    --conf 0.25 \
+    --imgsz 640
 ```
 
 ### Key Arguments
-* `--model`: Path to YOLO weights (`best.pt`)[cite: 1].
-* `--input`: Root folder of images to process[cite: 1].
-* `--output`: Output folder (defaults to `./runs/detect/Batch_Run_<timestamp>`)[cite: 1].
-* `--area`: Imaged area per photo in mm² (default: 0.48)[cite: 1].
-* `--max-reps`: Replicate columns emitted per run (default: 2)[cite: 1].
+* `--model`: Path to your trained YOLO weights (`best.pt`).
+* `--input`: Root folder of the new images you want to process.
+* `--output`: Output folder (defaults to `./runs/detect/Batch_Run_<timestamp>`).
+* `--area`: Imaged area per photo in mm² (default: 0.48).
+* `--max-reps`: Replicate columns emitted per run in the Excel report (default: 2).
+
+---
 
 ## 📊 Output Examples
+The script automatically generates raw, tidy, and wide-format CSV logs, alongside a multi-sheet Excel report with live formulas (no missing data is estimated). 
 
-The pipeline mirrors your input folder hierarchy and produces multiple files[cite: 1]. 
+| Experiment | Plant ID | Run 1 <br> Rep 1 | Run 1 <br> Rep 2 | Mean | Density <br> (/mm2) | 
+| :--- | :---: | :---: | :---: | :---: | :---: | 
+| Exp_A | 101 | 18 | 20 | 19.00 | 39.58 |
+| Exp_A | 102 | 22 |  | 22.00 | 45.83 |
 
-### Excel Report Structure (`stomata_density_report.xlsx`)
-Below is a visual representation of the generated Excel density sheet based on mock data. *Note: Actual reports feature conditional color-scale formatting and live Excel formulas[cite: 1].*
+---
 
-| Experiment | Plant ID | Run 1 <br> Rep 1 | Run 1 <br> Rep 2 | Mean | Density <br> (/mm2) | Run 2 <br> Rep 1 | Run 2 <br> Rep 2 | Mean | Density <br> (/mm2) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Mock_Exp | 101 | 18 | 20 | 19.00 | 39.58 | 15 | 17 | 16.00 | 33.33 |
-| Mock_Exp | 102 | 22 |  | 22.00 | 45.83 | 19 | 18 | 18.50 | 38.54 |
-| Mock_Exp | 103 | 18 | 18 | 18.00 | 37.50 | 16 | 17 | 16.50 | 34.38 |
+## 🔮 Conclusion & Next Steps
 
-### CSV Outputs
-* `stomata_counts_raw.csv`: Flat list of every image and count[cite: 1].
-* `density_by_run_tidy.csv`: Aggregated table (one row per experiment/plant/run)[cite: 1].
-* `master_density_log_WIDE.csv`: Grouped spreadsheet with spacing columns[cite: 1].
+This pipeline is fully operational for bounding-box object detection. 
+
+**Future Pipeline Expansion:** Transition from Object Detection to Instance Segmentation.
+* **Automated Morphometry:** Map the exact pixel boundaries of the stomata on maize leaves to automatically calculate physical dimensions (surface area, aperture width, etc.). This aligns with our ultimate goal of deploying **StomaSnap**, a handheld edge-AI imager for rapid, in-field optical phenotyping.
