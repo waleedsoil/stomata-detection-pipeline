@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Stomata Studio -- Visual Streamlit interface for stomata detection & dataset QC.
+"""Stomata Studio -- Visual Streamlit interface for stomata detection, labeling & training.
 
-Wraps `count_stomata.py` and `dataset_tools.py` into a zero-command-line web app
-for students, agronomists, and plant phenotyping researchers.
+Wraps `count_stomata.py`, `dataset_tools.py`, LabelImg, and Ultralytics YOLOv8
+into a zero-command-line web app for students, agronomists, and researchers.
 
 Authors & Credits (CRediT)
 --------------------------
@@ -15,15 +15,17 @@ Authors & Credits (CRediT)
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
+import torch
 
 import count_stomata as cs
 import dataset_tools as dt
@@ -38,6 +40,50 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+def detect_best_device() -> str:
+    """Return the fastest available PyTorch compute device."""
+    if torch.cuda.is_available():
+        return "0"
+    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def find_labelimg_executable() -> Optional[str]:
+    """Locate labelimgpp / labelimgplusplus / labelImg in the active venv or PATH."""
+    venv_bin = Path(sys.executable).resolve().parent
+    candidates = ["labelimgpp", "labelimgplusplus", "labelImg", "labelimg"]
+    for name in candidates:
+        local_exe = venv_bin / name
+        if local_exe.is_file():
+            return str(local_exe)
+        local_win = venv_bin / f"{name}.exe"
+        if local_win.is_file():
+            return str(local_win)
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def ensure_project_workspace(parent_dir: Path) -> Dict[str, Path]:
+    """Create and return standardized project subfolders inside `parent_dir`."""
+    paths = {
+        "root": parent_dir,
+        "images": parent_dir / "raw_images",
+        "labels": parent_dir / "raw_labels",
+        "classes": parent_dir / "raw_labels" / "classes.txt",
+        "visualized": parent_dir / "visualized_labels",
+        "dataset": parent_dir / "yolo_dataset",
+        "models": parent_dir / "trained_models",
+    }
+    for key in ("root", "images", "labels", "visualized", "dataset", "models"):
+        paths[key].mkdir(parents=True, exist_ok=True)
+    if not paths["classes"].is_file():
+        paths["classes"].write_text("stomata\n", encoding="utf-8")
+    return paths
 
 
 def browse_folder_native(prompt: str = "Select Folder") -> Optional[str]:
@@ -105,12 +151,17 @@ def render_sidebar() -> dict:
     st.sidebar.title("🔬 Stomata Studio")
     st.sidebar.caption("YOLOv8 Microscopic Stomata Detection & Density Pipeline")
 
+    if "active_model_path" not in st.session_state:
+        st.session_state["active_model_path"] = str(cs.DEFAULT_MODEL_PATH)
+
     st.sidebar.subheader("Detection & Calibration")
     model_path = st.sidebar.text_input(
-        "Model Weights (.pt)",
-        value=str(cs.DEFAULT_MODEL_PATH),
+        "Active Model Weights (.pt)",
+        value=st.session_state["active_model_path"],
         help="Path to trained YOLOv8 weights (default: models/best.pt).",
     )
+    st.session_state["active_model_path"] = model_path
+
     image_area_mm2 = st.sidebar.number_input(
         "Microscope Field Area (mm²)",
         min_value=0.001,
@@ -369,115 +420,311 @@ def tab_batch_counter(params: dict) -> None:
                         )
 
 
-def tab_dataset_tools() -> None:
-    """Student label verification and 80/20 train/val dataset splitter."""
-    st.header("Student Dataset Tools: Label Checker & 80/20 Splitter")
+def tab_label_and_train_studio(params: dict) -> None:
+    """Unified parent-folder workspace for LabelImg annotation, QC, splitting & training."""
+    st.header("LabelImg & Custom Model Training Studio")
     st.write(
-        "Use these tools after annotating leaf micrographs in makesense.ai, LabelImg, or Roboflow "
-        "to catch formatting mistakes and prepare an 80/20 train/validation dataset for YOLOv8."
+        "Choose **one parent project directory** below. Stomata Studio automatically creates and links "
+        "`raw_images/`, `raw_labels/`, `classes.txt`, `visualized_labels/`, `yolo_dataset/`, and `trained_models/`."
     )
 
-    if "lbl_images_dir" not in st.session_state:
-        st.session_state["lbl_images_dir"] = str(REPO_ROOT / "raw_images")
-    if "lbl_labels_dir" not in st.session_state:
-        st.session_state["lbl_labels_dir"] = str(REPO_ROOT / "raw_labels")
+    if "project_parent_dir" not in st.session_state:
+        st.session_state["project_parent_dir"] = str(Path.home() / "Desktop" / "Stomata_Training_Project")
 
-    col1, col2 = st.columns(2)
-    with col1:
-        ic1, ic2 = st.columns([3, 1])
-        with ic1:
-            images_dir_str = st.text_input(
-                "Annotated Images Folder",
-                value=st.session_state["lbl_images_dir"],
-            )
-            st.session_state["lbl_images_dir"] = images_dir_str
-        with ic2:
-            st.write("")
-            st.write("")
-            if st.button("📂 Browse", key="btn_img_dir", use_container_width=True):
-                chosen = browse_folder_native("Select Annotated Images Folder")
-                if chosen:
-                    st.session_state["lbl_images_dir"] = chosen
-                    st.rerun()
+    pc1, pc2 = st.columns([4, 1])
+    with pc1:
+        parent_str = st.text_input(
+            "Parent Project Directory",
+            value=st.session_state["project_parent_dir"],
+            help="All raw images, LabelImg annotations, train/val splits, and trained models live inside this folder.",
+        )
+        st.session_state["project_parent_dir"] = parent_str
+    with pc2:
+        st.write("")
+        st.write("")
+        if st.button("📂 Browse...", key="btn_proj_parent", use_container_width=True):
+            chosen = browse_folder_native("Select Parent Project Directory")
+            if chosen:
+                st.session_state["project_parent_dir"] = chosen
+                st.rerun()
 
-    with col2:
-        lc1, lc2 = st.columns([3, 1])
-        with lc1:
-            labels_dir_str = st.text_input(
-                "YOLO Labels Folder (.txt)",
-                value=st.session_state["lbl_labels_dir"],
-            )
-            st.session_state["lbl_labels_dir"] = labels_dir_str
-        with lc2:
-            st.write("")
-            st.write("")
-            if st.button("📂 Browse", key="btn_lbl_dir", use_container_width=True):
-                chosen = browse_folder_native("Select YOLO Labels Folder")
-                if chosen:
-                    st.session_state["lbl_labels_dir"] = chosen
-                    st.rerun()
+    parent_dir = Path(st.session_state["project_parent_dir"]).expanduser()
+    ws = ensure_project_workspace(parent_dir)
 
-    st.subheader("1. Verify YOLO Annotations & Preview Boxes")
-    if st.button("🔍 Verify Labels & Render Overlays"):
-        try:
-            summary = dt.verify_labels(
-                images_dir=Path(st.session_state["lbl_images_dir"]).expanduser(),
-                labels_dir=Path(st.session_state["lbl_labels_dir"]).expanduser(),
-                output_dir=REPO_ROOT / "visualized_labels",
-                save_overlays=True,
-            )
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Images Scanned", summary["total_images"])
-            c2.metric("Matched Labels", summary["matched_labels"])
-            c3.metric("Total Stomata Boxes", summary["total_boxes"])
-            c4.metric("Malformed Files", len(summary["malformed_files"]))
+    image_files = sorted(
+        p for p in ws["images"].iterdir()
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in cs.IMAGE_EXTS
+    )
+    label_files = sorted(
+        p for p in ws["labels"].glob("*.txt")
+        if p.name != "classes.txt" and not p.name.startswith(".")
+    )
 
-            if summary["missing_labels"]:
-                st.warning(f"Missing .txt labels for {len(summary['missing_labels'])} image(s): {summary['missing_labels'][:10]}")
-            if summary["empty_labels"]:
-                st.info(f"Empty label files (0 stomata): {summary['empty_labels'][:10]}")
-            if summary["malformed_files"]:
-                st.error(f"Malformed label files: {summary['malformed_files']}")
+    s1, s2, s3, s4 = st.columns(4)
+    s1.metric("Raw Images", len(image_files))
+    s2.metric("YOLO Label Files", len(label_files))
+    s3.metric("Classes File", "Ready" if ws["classes"].is_file() else "Missing")
+    s4.metric("Compute Device", detect_best_device().upper())
 
-            overlays: List[str] = summary["overlay_paths"]
-            if overlays:
-                st.caption(f"Showing up to 4 ground-truth overlay previews from `{summary['output_dir']}`:")
-                pcols = st.columns(2)
-                for idx, p in enumerate(overlays[:4]):
-                    with pcols[idx % 2]:
-                        st.image(p, caption=Path(p).name, use_container_width=True)
-        except Exception as exc:
-            st.error(f"Verification failed: {exc}")
+    with st.expander("View Managed Folder Structure", expanded=False):
+        st.code(
+            f"{ws['root']}/\n"
+            f"├── raw_images/          ({len(image_files)} images)\n"
+            f"├── raw_labels/          ({len(label_files)} .txt files + classes.txt)\n"
+            f"├── visualized_labels/   (verification box overlays)\n"
+            f"├── yolo_dataset/        (80/20 train/val split + data.yaml)\n"
+            f"└── trained_models/      (saved best.pt weights & fit plots)",
+            language="text",
+        )
 
     st.divider()
-    st.subheader("2. Split Dataset into 80/20 Train & Validation Sets")
-    sc1, sc2, sc3 = st.columns(3)
-    with sc1:
-        out_dataset_str = st.text_input("Output Dataset Folder", value=str(REPO_ROOT / "student_dataset"))
-    with sc2:
-        val_ratio = st.slider("Validation Split Fraction", min_value=0.10, max_value=0.40, value=0.20, step=0.05)
-    with sc3:
-        seed = st.number_input("Random Seed", min_value=0, max_value=99999, value=42, step=1)
+    st.subheader("Step 1: Add Images & Annotate in LabelImg")
 
-    if st.button("✂️ Build Train/Val Dataset & data.yaml"):
+    up_imgs = st.file_uploader(
+        "Drop raw leaf micrographs here to copy them straight into `raw_images/` (or copy files manually into that folder)",
+        type=["jpg", "jpeg", "png", "tif", "tiff", "bmp"],
+        accept_multiple_files=True,
+        key="studio_raw_uploader",
+    )
+    if up_imgs:
+        if st.button("📥 Save Uploaded Images to Project `raw_images/`"):
+            for uf in up_imgs:
+                (ws["images"] / Path(uf.name).name).write_bytes(uf.getbuffer())
+            st.success(f"Saved {len(up_imgs)} image(s) into `{ws['images']}`.")
+            st.rerun()
+
+    col_pre, col_lbl = st.columns(2)
+    with col_pre:
+        st.markdown("**Optional AI Pre-Labeling Shortcut**")
+        st.caption(
+            "Use your active `.pt` model (`conf=0.35`) to draft initial boxes in `raw_labels/` "
+            "before opening LabelImg. Existing `.txt` files are never overwritten."
+        )
+        if st.button("✨ Auto-Draft Boxes with Current Model", use_container_width=True):
+            if not image_files:
+                st.warning("Add images to `raw_images/` first.")
+            elif not params["model_path"].is_file():
+                st.error(f"Model not found at `{params['model_path']}`.")
+            else:
+                with st.spinner("Drafting bounding boxes with YOLOv8..."):
+                    model = get_cached_model(str(params["model_path"]))
+                    drafted = 0
+                    skipped = 0
+                    for img_p in image_files:
+                        out_txt = ws["labels"] / f"{img_p.stem}.txt"
+                        if out_txt.is_file():
+                            skipped += 1
+                            continue
+                        res_list = model.predict(source=str(img_p), conf=0.35, verbose=False)
+                        lines: List[str] = []
+                        if res_list and res_list[0].boxes is not None:
+                            boxes = res_list[0].boxes
+                            for cls_t, xywhn_t in zip(boxes.cls.tolist(), boxes.xywhn.tolist()):
+                                lines.append(
+                                    f"{int(cls_t)} {xywhn_t[0]:.6f} {xywhn_t[1]:.6f} {xywhn_t[2]:.6f} {xywhn_t[3]:.6f}"
+                                )
+                        out_txt.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+                        drafted += 1
+                st.success(f"Drafted labels for {drafted} image(s) (skipped {skipped} already-labeled image(s)).")
+                st.rerun()
+
+    with col_lbl:
+        st.markdown("**Desktop Annotator (LabelImg / LabelImg++)**")
+        labelimg_exe = find_labelimg_executable()
+        if labelimg_exe:
+            st.caption(f"Detected annotator: `{Path(labelimg_exe).name}` — pre-configured for `raw_images/` & `raw_labels/`.")
+            if st.button("🏷️ Open LabelImg Now", type="primary", use_container_width=True):
+                if not image_files:
+                    st.warning("Add at least one image to `raw_images/` before launching LabelImg.")
+                else:
+                    try:
+                        subprocess.Popen(
+                            [labelimg_exe, str(ws["images"]), str(ws["classes"]), str(ws["labels"])],
+                            start_new_session=True,
+                        )
+                        st.success(
+                            "LabelImg launched! Check your Dock/Taskbar if the window opens behind your browser. "
+                            "Ensure the left toolbar format button says **YOLO**, press **W** to draw, **Ctrl/Cmd+S** to save, and **D** for next image."
+                        )
+                    except Exception as exc:
+                        st.error(f"Could not launch LabelImg: {exc}")
+        else:
+            st.warning("LabelImg is not installed in `.venv` yet.")
+            if st.button("📦 Install LabelImg++ into Environment", type="primary", use_container_width=True):
+                with st.spinner("Installing labelimgplusplus into .venv (~30 seconds)..."):
+                    proc = subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "labelimgplusplus>=3.5.0"],
+                        capture_output=True,
+                        text=True,
+                    )
+                if proc.returncode == 0:
+                    st.success("Installed LabelImg++! Click **Open LabelImg Now**.")
+                    st.rerun()
+                else:
+                    st.error(f"Installation failed:\n{proc.stderr[-600:]}")
+
+    st.divider()
+    st.subheader("Step 2: Verify Labels & Build 80/20 Train/Val Dataset")
+
+    vc1, vc2, vc3 = st.columns([2, 1, 1])
+    with vc1:
+        val_ratio = st.slider("Validation Split Fraction", min_value=0.10, max_value=0.40, value=0.20, step=0.05)
+    with vc2:
+        seed = st.number_input("Random Seed", min_value=0, max_value=99999, value=42, step=1)
+    with vc3:
+        st.write("")
+        st.write("")
+        verify_split_clicked = st.button("🔍 Verify & Split Dataset", use_container_width=True)
+
+    if verify_split_clicked:
         try:
-            split_res = dt.split_dataset(
-                images_dir=Path(st.session_state["lbl_images_dir"]).expanduser(),
-                labels_dir=Path(st.session_state["lbl_labels_dir"]).expanduser(),
-                output_dir=Path(out_dataset_str).expanduser(),
-                val_ratio=float(val_ratio),
-                seed=int(seed),
+            summary = dt.verify_labels(
+                images_dir=ws["images"],
+                labels_dir=ws["labels"],
+                output_dir=ws["visualized"],
+                save_overlays=True,
             )
-            st.success(
-                f"Created dataset with **{split_res['train_count']} training** and "
-                f"**{split_res['val_count']} validation** images at `{split_res['output_dir']}`."
-            )
-            st.code(
-                f"yolo detect train data={split_res['yaml_path']} model=models/best.pt epochs=40 imgsz=640",
-                language="bash",
-            )
+            st.session_state["last_verify"] = summary
+
+            if len(image_files) >= 2 and summary["matched_labels"] >= 2:
+                split_res = dt.split_dataset(
+                    images_dir=ws["images"],
+                    labels_dir=ws["labels"],
+                    output_dir=ws["dataset"],
+                    val_ratio=float(val_ratio),
+                    seed=int(seed),
+                )
+                st.session_state["last_split"] = split_res
+            else:
+                st.warning("Need at least 2 images to create a train/val split.")
         except Exception as exc:
-            st.error(f"Dataset split failed: {exc}")
+            st.error(f"Verification/split failed: {exc}")
+
+    if "last_verify" in st.session_state:
+        summary = st.session_state["last_verify"]
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Images Scanned", summary["total_images"])
+        m2.metric("Matched Labels", summary["matched_labels"])
+        m3.metric("Total Stomata Boxes", summary["total_boxes"])
+        m4.metric("Malformed Files", len(summary["malformed_files"]))
+
+        if summary["missing_labels"]:
+            st.warning(f"Missing .txt labels for {len(summary['missing_labels'])} image(s): {summary['missing_labels'][:10]}")
+        if summary["malformed_files"]:
+            st.error(f"Malformed label files: {summary['malformed_files']}")
+
+        overlays: List[str] = summary["overlay_paths"]
+        if overlays:
+            st.caption(f"Ground-truth label previews saved in `{ws['visualized']}`:")
+            ocols = st.columns(2)
+            for idx, p in enumerate(overlays[:4]):
+                with ocols[idx % 2]:
+                    st.image(p, caption=Path(p).name, use_container_width=True)
+
+    if "last_split" in st.session_state:
+        split_res = st.session_state["last_split"]
+        st.success(
+            f"80/20 dataset ready at `{split_res['output_dir']}` "
+            f"(**{split_res['train_count']} train** / **{split_res['val_count']} val** images)."
+        )
+
+    st.divider()
+    st.subheader("Step 3: Train / Fine-Tune YOLOv8 & Inspect Model Fit")
+
+    tc1, tc2, tc3, tc4 = st.columns(4)
+    with tc1:
+        base_choice = st.selectbox(
+            "Starting Weights",
+            options=[
+                "Fine-tune current best.pt (Recommended)",
+                "Train fresh yolov8n.pt",
+            ],
+        )
+    with tc2:
+        epochs = st.number_input("Epochs", min_value=5, max_value=500, value=50, step=5)
+    with tc3:
+        imgsz = st.selectbox("Image Size", options=[640, 800, 1024], index=0)
+    with tc4:
+        run_tag = st.text_input("Model Run Name", value=f"stomata_v_{datetime.now().strftime('%m%d_%H%M')}")
+
+    if st.button("🚀 Train New Detection Model", type="primary", use_container_width=True):
+        yaml_path = ws["dataset"] / "data.yaml"
+        if not yaml_path.is_file():
+            st.error("Run **Step 2: Verify & Split Dataset** first so `yolo_dataset/data.yaml` exists.")
+        else:
+            start_weights = (
+                str(params["model_path"])
+                if base_choice.startswith("Fine-tune") and params["model_path"].is_file()
+                else "yolov8n.pt"
+            )
+            lr0 = 0.002 if base_choice.startswith("Fine-tune") else 0.01
+            device = detect_best_device()
+            safe_tag = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in run_tag.strip()) or "custom_run"
+
+            with st.spinner(f"Training YOLOv8 for {epochs} epochs on `{device}`... (this may take 1–5 minutes)"):
+                try:
+                    from ultralytics import YOLO
+
+                    yolo_model = YOLO(start_weights)
+                    train_results = yolo_model.train(
+                        data=str(yaml_path),
+                        epochs=int(epochs),
+                        imgsz=int(imgsz),
+                        lr0=lr0,
+                        device=device,
+                        project=str(ws["models"]),
+                        name=safe_tag,
+                        exist_ok=True,
+                        verbose=False,
+                    )
+                    run_dir = Path(train_results.save_dir)
+                    best_pt = run_dir / "weights" / "best.pt"
+                    st.session_state["last_trained_run"] = {
+                        "run_dir": str(run_dir),
+                        "best_pt": str(best_pt),
+                    }
+                    st.success(f"Training complete! Saved weights to `{best_pt}`.")
+                except Exception as exc:
+                    st.error(f"Training failed: {exc}")
+
+    if "last_trained_run" in st.session_state:
+        tr = st.session_state["last_trained_run"]
+        run_dir = Path(tr["run_dir"])
+        best_pt = Path(tr["best_pt"])
+
+        if best_pt.is_file():
+            if st.button("✅ Activate This Trained Model in Batch Counter", use_container_width=True):
+                st.session_state["active_model_path"] = str(best_pt)
+                st.success(f"Active model switched to `{best_pt}`!")
+                st.rerun()
+
+        res_csv = run_dir / "results.csv"
+        if res_csv.is_file():
+            df = pd.read_csv(res_csv)
+            df.columns = [c.strip() for c in df.columns]
+            last = df.iloc[-1]
+            f1, f2, f3, f4 = st.columns(4)
+            if "metrics/precision(B)" in df.columns:
+                f1.metric("Precision", f"{last['metrics/precision(B)']:.3f}")
+            if "metrics/recall(B)" in df.columns:
+                f2.metric("Recall", f"{last['metrics/recall(B)']:.3f}")
+            if "metrics/mAP50(B)" in df.columns:
+                f3.metric("mAP@50", f"{last['metrics/mAP50(B)']:.3f}")
+            if "metrics/mAP50-95(B)" in df.columns:
+                f4.metric("mAP@50-95", f"{last['metrics/mAP50-95(B)']:.3f}")
+
+        fit_figs = [
+            ("Training & Validation Loss Curves", run_dir / "results.png"),
+            ("Confusion Matrix", run_dir / "confusion_matrix.png"),
+            ("F1-Confidence Curve", run_dir / "BoxF1_curve.png"),
+            ("Validation Predictions", run_dir / "val_batch0_pred.jpg"),
+        ]
+        fcols = st.columns(2)
+        for idx, (title, p) in enumerate(fit_figs):
+            if p.is_file():
+                with fcols[idx % 2]:
+                    st.caption(title)
+                    st.image(str(p), use_container_width=True)
 
 
 def tab_benchmarks() -> None:
@@ -554,7 +801,7 @@ def main() -> None:
     t1, t2, t3, t4 = st.tabs(
         [
             "🔬 Batch Counter & Density",
-            "🏷️ Label Checker & 80/20 Splitter",
+            "🏷️ LabelImg & Training Studio",
             "📊 Model Benchmarks",
             "📖 Guide & Citation",
         ]
@@ -562,7 +809,7 @@ def main() -> None:
     with t1:
         tab_batch_counter(params)
     with t2:
-        tab_dataset_tools()
+        tab_label_and_train_studio(params)
     with t3:
         tab_benchmarks()
     with t4:
