@@ -6,19 +6,12 @@ detected stomata per image, aggregates replicates into per-plant / per-run
 densities (stomata per mm^2), and writes both CSV reports and a formatted,
 multi-sheet Excel report that mirror the input experiment/run folder hierarchy.
 
-The Excel report reflects only measured replicates -- a harvested plant or a
-missed replicate is left blank, never estimated. Writing it requires
-``openpyxl`` (``pip install openpyxl``); if it is missing the CSVs are still
-produced and the Excel step is skipped with a warning.
-
-Example
--------
-    python count_stomata.py \
-        --model runs/detect/train-6/weights/best.pt \
-        --input dataset/unlabel \
-        --area 0.48 --conf 0.25 --imgsz 640
-
-Run ``python count_stomata.py --help`` for the full list of options.
+Authors & Credits (CRediT)
+--------------------------
+- Waleed Ramzan (Lead Developer -- Conceptualization, Software, Methodology,
+  Data Curation, Validation, Visualization)
+- Ahmad Tariq (Supporting Developer -- Software, Initial Model Training)
+- Irsa Ejaz (Principal Investigator -- Supervision, Resources, Review)
 """
 
 from __future__ import annotations
@@ -32,24 +25,36 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
-import pandas as pd
+try:
+    import pandas as pd
+except ImportError as exc:
+    sys.stderr.write(
+        "\n[Stomata Pipeline] Required Python packages are not available in this terminal.\n"
+        "Please activate your virtual environment first:\n"
+        "  - Windows (Command Prompt):  .venv\\Scripts\\activate\n"
+        "  - macOS / Linux (Terminal):  source .venv/bin/activate\n"
+        "Or double-click launch_windows.bat / launch_mac.command.\n\n"
+    )
+    raise SystemExit(1) from exc
 
-if TYPE_CHECKING:  # imported lazily at runtime; only needed for type checkers
+if TYPE_CHECKING:
     from ultralytics import YOLO
 
 
 LOGGER = logging.getLogger("stomata")
+REPO_ROOT = Path(__file__).resolve().parent
 
 # --- Defaults (edit here or override on the command line) ---------------------
+DEFAULT_MODEL_PATH: Path = REPO_ROOT / "models" / "best.pt"
 DEFAULT_IMAGE_AREA_MM2: float = 0.48
-DEFAULT_CONF: float = 0.25
+DEFAULT_CONF: float = 0.55
 DEFAULT_IMGSZ: int = 640
 DEFAULT_MAX_REPS: int = 2
 DEFAULT_ID_INDEX: int = -2
-DEFAULT_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
-SPACER_WIDTH: int = 4  # blank columns inserted between run blocks in the wide CSV
+DEFAULT_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+SPACER_WIDTH: int = 4
 
 RAW_CSV_NAME = "stomata_counts_raw.csv"
 TIDY_CSV_NAME = "density_by_run_tidy.csv"
@@ -58,27 +63,9 @@ EXCEL_NAME = "stomata_density_report.xlsx"
 LOG_FILE_NAME = "run.log"
 
 
-# =============================================================================
-# Configuration
-# =============================================================================
 @dataclass
 class Config:
-    """Immutable-ish run configuration resolved from the CLI.
-
-    Attributes:
-        model_path: Path to the YOLO weights file (``best.pt``).
-        input_dir: Root folder whose tree of images is processed.
-        output_dir: Folder where annotated images and CSV reports are written.
-        image_area_mm2: Imaged area per photo, used to convert counts to density.
-        conf: YOLO confidence threshold.
-        imgsz: YOLO inference image size.
-        max_reps: Number of replicate columns emitted per run in the reports.
-        extensions: Image file extensions (lower-case, dot-prefixed) to include.
-        id_regex: Optional regex to extract the plant ID from a filename.
-        id_index: Digit-run index used by the fallback ID heuristic.
-        save_annotated: Whether YOLO saves annotated output images.
-        write_excel: Whether to also write the formatted Excel report.
-    """
+    """Run configuration resolved from CLI or app."""
 
     model_path: Path
     input_dir: Path
@@ -103,17 +90,11 @@ class ImageRecord:
     run_name: str
     count: int
     image_path: str
+    annotated_path: str = ""
 
 
-# =============================================================================
-# Logging
-# =============================================================================
 def setup_logging(verbose: bool) -> None:
-    """Configure console logging. Call once at startup.
-
-    Args:
-        verbose: If True, emit DEBUG-level logs; otherwise INFO.
-    """
+    """Configure console logging."""
     LOGGER.setLevel(logging.DEBUG if verbose else logging.INFO)
     LOGGER.handlers.clear()
     fmt = logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s", "%H:%M:%S")
@@ -123,66 +104,35 @@ def setup_logging(verbose: bool) -> None:
 
 
 def attach_log_file(log_file: Path) -> None:
-    """Add a file handler once the output directory exists.
-
-    Args:
-        log_file: Destination path for the run log. Failures are non-fatal.
-    """
+    """Add a file handler once the output directory exists."""
     fmt = logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s", "%H:%M:%S")
     try:
         handler = logging.FileHandler(log_file, encoding="utf-8")
         handler.setFormatter(fmt)
         LOGGER.addHandler(handler)
-        LOGGER.debug("Logging to file: %s", log_file)
     except OSError as exc:
         LOGGER.warning("Could not open log file %s: %s", log_file, exc)
 
 
-# =============================================================================
-# Setup
-# =============================================================================
 def setup_directories(config: Config) -> None:
-    """Create the output directory tree (idempotent).
-
-    Args:
-        config: Run configuration containing ``output_dir``.
-
-    Raises:
-        OSError: If the directory cannot be created.
-    """
+    """Create the output directory tree (idempotent)."""
     config.output_dir.mkdir(parents=True, exist_ok=True)
 
 
 def load_model(model_path: Path) -> "YOLO":
-    """Load the YOLO model, importing ``ultralytics`` lazily.
-
-    Importing lazily keeps the module importable (and unit-testable) on machines
-    without ``ultralytics`` installed.
-
-    Args:
-        model_path: Path to the ``.pt`` weights file.
-
-    Returns:
-        A loaded ``YOLO`` model instance.
-
-    Raises:
-        RuntimeError: If ``ultralytics`` is not installed.
-    """
+    """Load the YOLO model, importing ultralytics lazily."""
     try:
         from ultralytics import YOLO
-    except ImportError as exc:  # pragma: no cover - environment dependent
+    except ImportError as exc:
         raise RuntimeError(
-            "ultralytics is not installed. Install it with `pip install ultralytics`."
+            "ultralytics is not installed. Activate your virtual environment "
+            "and run `pip install -r requirements.txt`."
         ) from exc
     LOGGER.info("Loading model: %s", model_path)
     return YOLO(str(model_path))
 
 
-# =============================================================================
-# Plant-ID extraction
-# =============================================================================
 def _normalise_id(raw: str) -> str:
-    """Strip leading zeros from a numeric ID; leave non-numeric IDs unchanged."""
     raw = raw.strip()
     return str(int(raw)) if raw.isdigit() else raw
 
@@ -192,26 +142,7 @@ def extract_plant_id(
     id_regex: Optional[str] = None,
     id_index: int = DEFAULT_ID_INDEX,
 ) -> str:
-    """Derive a plant identifier from an image filename.
-
-    Resolution order:
-        1. If ``id_regex`` is given and matches, use its ``plant_id`` named group
-           (or the first capture group, or the whole match).
-        2. Otherwise pick the digit-run at ``id_index`` (default -2, i.e. the
-           second-to-last number, matching a ``<plant>_<replicate>`` convention).
-        3. If neither yields a value, fall back to the filename stem.
-
-    Numeric IDs are normalised by stripping leading zeros so ``007`` and ``7``
-    collapse to the same plant.
-
-    Args:
-        filename: Image file name (directories are ignored).
-        id_regex: Optional regex; a ``(?P<plant_id>...)`` group is preferred.
-        id_index: Digit-run index for the fallback heuristic.
-
-    Returns:
-        The extracted plant identifier as a string.
-    """
+    """Derive a plant identifier from an image filename."""
     name = os.path.basename(filename)
 
     if id_regex:
@@ -233,7 +164,7 @@ def extract_plant_id(
         try:
             raw = numbers[id_index]
         except IndexError:
-            raw = numbers[-1]  # too few numbers for the requested index
+            raw = numbers[-1]
         return _normalise_id(raw)
 
     stem = os.path.splitext(name)[0]
@@ -241,19 +172,9 @@ def extract_plant_id(
     return stem
 
 
-# =============================================================================
-# Image processing
-# =============================================================================
 def _resolve_group(
     root: str, input_dir: Path, output_dir: Path
 ) -> Tuple[str, str, Path]:
-    """Map an input subdirectory to its (experiment, run, output_dir).
-
-    Mirrors the input tree under the output directory and derives labels from the
-    first two path components:
-        * files directly in ``input_dir`` -> experiment 'Root_Images', run 'Base_Run'
-        * nested files -> experiment = first component, run = second (or 'Base_Run')
-    """
     relative_dir = os.path.relpath(root, input_dir)
     if relative_dir == os.curdir:
         return "Root_Images", "Base_Run", output_dir / "Root_Images"
@@ -265,75 +186,86 @@ def _resolve_group(
 
 
 def _count_detections(results) -> int:
-    """Return the number of detected boxes from a YOLO result, safely."""
     boxes = results[0].boxes
     return 0 if boxes is None else len(boxes)
 
 
-def process_images(config: Config, model: "YOLO") -> List[ImageRecord]:
-    """Run inference over every image under ``config.input_dir``.
+def discover_images(input_dir: Path, extensions: Sequence[str]) -> List[Tuple[str, str]]:
+    """Collect sorted (root_dir, filename) pairs under input_dir."""
+    exts = tuple(e.lower() for e in extensions)
+    items: List[Tuple[str, str]] = []
+    for root, dirs, files in os.walk(input_dir):
+        dirs.sort()
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            if fname.lower().endswith(exts):
+                items.append((root, fname))
+    return items
 
-    A failure on any single image is logged and skipped so the batch continues.
-    Files within each folder are processed in sorted order, which makes the
-    replicate ordering (Rep 1, Rep 2, ...) deterministic across runs.
 
-    Args:
-        config: Run configuration.
-        model: A loaded YOLO model.
-
-    Returns:
-        A list of :class:`ImageRecord`, one per successfully processed image.
-    """
+def process_images(
+    config: Config,
+    model: "YOLO",
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+) -> List[ImageRecord]:
+    """Run inference over every image under config.input_dir."""
     records: List[ImageRecord] = []
     processed = skipped = 0
-    exts = tuple(e.lower() for e in config.extensions)
+    items = discover_images(config.input_dir, config.extensions)
+    total = len(items)
 
-    for root, _dirs, files in os.walk(config.input_dir):
-        for fname in sorted(files):
-            if not fname.lower().endswith(exts):
-                continue
+    for idx, (root, fname) in enumerate(items, start=1):
+        if progress_callback is not None:
+            progress_callback(idx, total, fname)
 
-            file_path = os.path.join(root, fname)
-            experiment, run_name, target_dir = _resolve_group(
-                root, config.input_dir, config.output_dir
+        file_path = os.path.join(root, fname)
+        experiment, run_name, target_dir = _resolve_group(
+            root, config.input_dir, config.output_dir
+        )
+
+        try:
+            results = model.predict(
+                source=file_path,
+                conf=config.conf,
+                save=config.save_annotated,
+                imgsz=config.imgsz,
+                project=str(target_dir.parent),
+                name=target_dir.name,
+                exist_ok=True,
+                verbose=False,
             )
+            count = _count_detections(results)
+        except Exception as exc:  # noqa: BLE001
+            skipped += 1
+            LOGGER.error("Prediction failed for %s: %s", file_path, exc)
+            continue
 
-            try:
-                results = model.predict(
-                    source=file_path,
-                    conf=config.conf,
-                    save=config.save_annotated,
-                    imgsz=config.imgsz,
-                    project=str(target_dir.parent),
-                    name=target_dir.name,
-                    exist_ok=True,
-                    verbose=False,
-                )
-                count = _count_detections(results)
-            except Exception as exc:  # noqa: BLE001 - keep the batch alive
-                skipped += 1
-                LOGGER.error("Prediction failed for %s: %s", file_path, exc)
-                continue
+        annotated_file = ""
+        if config.save_annotated:
+            candidate = target_dir / fname
+            if candidate.exists():
+                annotated_file = str(candidate)
+            else:
+                stem_matches = list(target_dir.glob(f"{Path(fname).stem}.*"))
+                if stem_matches:
+                    annotated_file = str(stem_matches[0])
 
-            plant_id = extract_plant_id(fname, config.id_regex, config.id_index)
-            records.append(
-                ImageRecord(experiment, plant_id, run_name, count, file_path)
-            )
-            processed += 1
-            LOGGER.info(
-                "[%s | %s | plant %s] %s -> %d stomata",
-                experiment, run_name, plant_id, fname, count,
-            )
+        plant_id = extract_plant_id(fname, config.id_regex, config.id_index)
+        records.append(
+            ImageRecord(experiment, plant_id, run_name, count, file_path, annotated_file)
+        )
+        processed += 1
+        LOGGER.info(
+            "[%s | %s | plant %s] %s -> %d stomata",
+            experiment, run_name, plant_id, fname, count,
+        )
 
     LOGGER.info("Processed %d image(s); skipped %d.", processed, skipped)
     return records
 
 
-# =============================================================================
-# Aggregation / density
-# =============================================================================
 def records_to_dataframe(records: Sequence[ImageRecord]) -> pd.DataFrame:
-    """Build the raw per-image DataFrame from processed records."""
     return pd.DataFrame(
         [
             {
@@ -342,6 +274,7 @@ def records_to_dataframe(records: Sequence[ImageRecord]) -> pd.DataFrame:
                 "Run_Name": r.run_name,
                 "Count": r.count,
                 "Image_Path": r.image_path,
+                "Annotated_Path": r.annotated_path,
             }
             for r in records
         ]
@@ -349,20 +282,6 @@ def records_to_dataframe(records: Sequence[ImageRecord]) -> pd.DataFrame:
 
 
 def calculate_density(records: Sequence[ImageRecord], config: Config) -> pd.DataFrame:
-    """Aggregate per-image counts into per-(experiment, plant, run) densities.
-
-    Replicates within a group are averaged; density is the average count divided
-    by the imaged area (mm^2). All replicates contribute to the average even if
-    more than ``config.max_reps`` are found (a warning is logged in that case).
-
-    Args:
-        records: Processed image records.
-        config: Run configuration (area and replicate settings).
-
-    Returns:
-        A tidy DataFrame with one row per experiment/plant/run, sorted by
-        experiment, numeric plant ID, then run name. Empty if ``records`` is empty.
-    """
     if not records:
         return pd.DataFrame()
 
@@ -397,29 +316,7 @@ def calculate_density(records: Sequence[ImageRecord], config: Config) -> pd.Data
     return tidy.drop(columns="_sort_id").reset_index(drop=True)
 
 
-# =============================================================================
-# Wide-format export
-# =============================================================================
 def build_wide_dataframe(tidy_df: pd.DataFrame, config: Config) -> pd.DataFrame:
-    """Pivot the tidy density table into the spaced wide-format report.
-
-    Each (Experiment, Plant_ID) becomes one row. Every distinct run is laid out
-    as a fixed block of columns (run name, replicate counts, average, density),
-    with blank spacer columns between blocks so the CSV stays visually grouped.
-    Plants missing a given run get blank cells, keeping columns aligned to
-    specific runs across every row.
-
-    A per-row dict-build is used rather than :func:`pandas.pivot` because the
-    spacer columns and the exact block layout cannot be expressed as a pivot;
-    the number of runs is small, so this is cheap and far clearer.
-
-    Args:
-        tidy_df: Output of :func:`calculate_density`.
-        config: Run configuration (replicate count).
-
-    Returns:
-        The wide-format DataFrame, or an empty one if ``tidy_df`` is empty.
-    """
     if tidy_df.empty:
         return pd.DataFrame()
 
@@ -435,8 +332,6 @@ def build_wide_dataframe(tidy_df: pd.DataFrame, config: Config) -> pd.DataFrame:
 
         for idx, run in enumerate(all_runs):
             block = idx + 1
-
-            # Insert uniquely-named blank spacer columns between run blocks.
             if idx > 0:
                 base = idx * SPACER_WIDTH
                 for offset in range(SPACER_WIDTH):
@@ -462,7 +357,6 @@ def build_wide_dataframe(tidy_df: pd.DataFrame, config: Config) -> pd.DataFrame:
 
 
 def _write_csv(df: pd.DataFrame, path: Path, label: str) -> Optional[Path]:
-    """Write a DataFrame to CSV, logging success or failure."""
     try:
         df.to_csv(path, index=False)
     except OSError as exc:
@@ -475,17 +369,6 @@ def _write_csv(df: pd.DataFrame, path: Path, label: str) -> Optional[Path]:
 def export_to_csv(
     records: Sequence[ImageRecord], tidy_df: pd.DataFrame, config: Config
 ) -> Optional[Path]:
-    """Write the raw, tidy, and wide CSV reports.
-
-    Args:
-        records: Processed image records (for the raw per-image CSV).
-        tidy_df: Aggregated density table from :func:`calculate_density`.
-        config: Run configuration.
-
-    Returns:
-        The path to the wide-format CSV (the primary deliverable), or None if
-        there was nothing to export.
-    """
     if tidy_df.empty:
         LOGGER.warning("No data to export; skipping CSV output.")
         return None
@@ -498,22 +381,17 @@ def export_to_csv(
                       "Wide-format density report")
 
 
-# =============================================================================
-# Excel report
-# =============================================================================
-# (dark group fill, lighter header fill) cycled across successive runs.
 _RUN_PALETTE: Tuple[Tuple[str, str], ...] = (
-    ("2F5597", "4472C4"),  # blue
-    ("548235", "70AD47"),  # green
-    ("7F6000", "BF9000"),  # gold
-    ("833C00", "C55A11"),  # orange
-    ("5B2A86", "7C4DA3"),  # purple
+    ("2F5597", "4472C4"),
+    ("548235", "70AD47"),
+    ("7F6000", "BF9000"),
+    ("833C00", "C55A11"),
+    ("5B2A86", "7C4DA3"),
 )
-_COMPARE_FILL: Tuple[str, str] = ("595959", "808080")  # gray comparison block
+_COMPARE_FILL: Tuple[str, str] = ("595959", "808080")
 
 
 def _plant_sort_key(plant_id: str) -> Tuple[int, int, str]:
-    """Sort plant IDs numerically when possible, else alphabetically."""
     try:
         return (0, int(plant_id), "")
     except (TypeError, ValueError):
@@ -523,18 +401,6 @@ def _plant_sort_key(plant_id: str) -> Tuple[int, int, str]:
 def _replicates_by_group(
     records: Sequence[ImageRecord],
 ) -> Dict[Tuple[str, str], Dict[str, List[int]]]:
-    """Group real per-image counts by (experiment, plant) then run.
-
-    No values are invented: a plant not imaged in a run has no entry for it, and
-    a run with fewer replicates for one plant simply yields a shorter list.
-    Counts keep processing order (sorted filenames).
-
-    Args:
-        records: Processed image records.
-
-    Returns:
-        Nested mapping ``{(experiment, plant_id): {run_name: [counts]}}``.
-    """
     raw = records_to_dataframe(records)
     grouped: Dict[Tuple[str, str], Dict[str, List[int]]] = {}
     for (exp, pid, run), grp in raw.groupby(
@@ -545,7 +411,6 @@ def _replicates_by_group(
 
 
 def _hdr_cell(cell, ctx: SimpleNamespace, fill_hex: str) -> None:
-    """Style a wrapped, bordered, filled column header cell."""
     cell.font = ctx.f_hdr
     cell.fill = ctx.PatternFill("solid", fgColor=fill_hex)
     cell.alignment = ctx.center
@@ -560,13 +425,6 @@ def _build_density_sheet(
     runs: List[str],
     run_reps: Dict[str, int],
 ) -> SimpleNamespace:
-    """Write the per-plant density sheet: one row per plant, runs side by side.
-
-    Rep cells hold measured counts (blank where none); Mean, Density and (for the
-    two-run case) the run comparison are live formulas. Returns the layout the
-    summary sheet needs: density column letters per run, the data row span, and
-    each experiment's contiguous row range.
-    """
     gc = ctx.get_col
     ws.title = "Density"
     ws.sheet_view.showGridLines = False
@@ -597,12 +455,11 @@ def _build_density_sheet(
     )
     ws["A5"].font = ctx.f_note
 
-    # ---- column plan --------------------------------------------------------
     rep_cols: Dict[str, List[int]] = {}
     mean_col: Dict[str, int] = {}
     dens_col: Dict[str, int] = {}
     run_span: Dict[str, Tuple[int, int]] = {}
-    col = 3  # A = Experiment, B = Plant ID
+    col = 3
     for r in runs:
         start = col
         rep_cols[r] = []
@@ -622,7 +479,6 @@ def _build_density_sheet(
 
     GROUP_ROW, SUB_ROW, FIRST = 7, 8, 9
 
-    # ---- headers ------------------------------------------------------------
     for c, label in ((1, "Experiment"), (2, "Plant ID")):
         ws.merge_cells(start_row=GROUP_ROW, start_column=c, end_row=SUB_ROW, end_column=c)
         cell = ws.cell(GROUP_ROW, c, label)
@@ -656,7 +512,6 @@ def _build_density_sheet(
         _hdr_cell(ws.cell(SUB_ROW, delta_col, f"D Density\n({runs[1]}-{runs[0]})"), ctx, hfill)
         _hdr_cell(ws.cell(SUB_ROW, pct_col, "% Change"), ctx, hfill)
 
-    # ---- data rows ----------------------------------------------------------
     exp_ranges: Dict[str, List[int]] = {}
     row = FIRST
     for exp, pid in keys:
@@ -707,7 +562,6 @@ def _build_density_sheet(
 
     last_row = row - 1
 
-    # ---- widths / freeze / filter / colour scale ---------------------------
     ws.column_dimensions["A"].width = min(28, max(12, max((len(e) for e in exp_ranges), default=12)))
     ws.column_dimensions["B"].width = 9
     for r in runs:
@@ -743,12 +597,6 @@ def _build_density_sheet(
 
 
 def _build_summary_sheet(ws, ctx: SimpleNamespace, layout: SimpleNamespace) -> None:
-    """Write per-run summary statistics (all live formulas over the Density sheet).
-
-    Emits an overall block, one block per experiment when several are present, a
-    paired-comparison block for the two-run case, and a bar chart of mean density
-    by run. Statistics ignore blank cells, so unmeasured plants never distort them.
-    """
     gc = ctx.get_col
     runs = layout.runs
     dens = layout.dens_col
@@ -838,7 +686,6 @@ def _build_summary_sheet(ws, ctx: SimpleNamespace, layout: SimpleNamespace) -> N
     for j in range(len(runs)):
         ws.column_dimensions[gc(2 + j)].width = 13
 
-    # chart: mean density by run (all data) from self-contained helper cells
     hx = next_row + 2
     ws.cell(hx, 1, "Run").font = ctx.f_lbl
     ws.cell(hx, 2, "Mean density (/mm2)").font = ctx.f_lbl
@@ -860,24 +707,6 @@ def _build_summary_sheet(ws, ctx: SimpleNamespace, layout: SimpleNamespace) -> N
 
 
 def export_to_excel(records: Sequence[ImageRecord], config: Config) -> Optional[Path]:
-    """Write the formatted, multi-sheet Excel density report.
-
-    Uses only measured replicate counts: a plant not imaged in a run, or a run
-    with fewer replicates, simply leaves blank cells -- no value is estimated.
-    Means, densities and comparisons are written as live formulas, so the sheet
-    recalculates if a count or the area cell is edited.
-
-    Requires ``openpyxl``; if it is not installed the report is skipped and the
-    CSV outputs are unaffected. Any unexpected failure is logged and swallowed so
-    reporting never crashes a completed run.
-
-    Args:
-        records: Processed image records (the source of all counts).
-        config: Run configuration (area, output directory).
-
-    Returns:
-        Path to the written workbook, or None if it was skipped or failed.
-    """
     try:
         from openpyxl import Workbook
         from openpyxl.chart import BarChart, Reference
@@ -937,7 +766,7 @@ def export_to_excel(records: Sequence[ImageRecord], config: Config) -> Optional[
 
         out_path = config.output_dir / EXCEL_NAME
         wb.save(out_path)
-    except Exception as exc:  # noqa: BLE001 - never let reporting crash the run
+    except Exception as exc:  # noqa: BLE001
         LOGGER.error("Failed to build Excel report: %s", exc)
         return None
 
@@ -945,22 +774,15 @@ def export_to_excel(records: Sequence[ImageRecord], config: Config) -> Optional[
     return out_path
 
 
-# =============================================================================
-# Orchestration / CLI
-# =============================================================================
-def run(config: Config) -> Optional[Path]:
-    """Execute the full pipeline for a given configuration.
+def run(
+    config: Config,
+    model: Optional["YOLO"] = None,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+) -> Optional[Path]:
+    if model is None:
+        model = load_model(config.model_path)
 
-    Returns:
-        Path to the wide-format CSV, or None if no images were processed.
-
-    Raises:
-        RuntimeError: If the model cannot be loaded.
-    """
-    LOGGER.info("Output directory: %s", config.output_dir)
-    model = load_model(config.model_path)
-
-    records = process_images(config, model)
+    records = process_images(config, model, progress_callback=progress_callback)
     if not records:
         LOGGER.warning("No processable images found under %s.", config.input_dir)
         return None
@@ -976,52 +798,33 @@ def run(config: Config) -> Optional[Path]:
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    """Define and parse command-line arguments."""
     parser = argparse.ArgumentParser(
         description="Batch stomata detection and density reporting with YOLOv8.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    required = parser.add_argument_group("required arguments")
-    required.add_argument("-m", "--model", required=True,
-                          help="Path to YOLO weights (best.pt).")
-    required.add_argument("-i", "--input", required=True,
-                          help="Root folder of images to process.")
-
-    parser.add_argument("-o", "--output", default=None,
-                        help="Output folder. Default: ./runs/detect/Batch_Run_<timestamp>.")
-    parser.add_argument("--area", type=float, default=DEFAULT_IMAGE_AREA_MM2,
-                        help="Imaged area per photo in mm^2 (for density).")
-    parser.add_argument("--conf", type=float, default=DEFAULT_CONF,
-                        help="YOLO confidence threshold.")
-    parser.add_argument("--imgsz", type=int, default=DEFAULT_IMGSZ,
-                        help="YOLO inference image size.")
-    parser.add_argument("--max-reps", type=int, default=DEFAULT_MAX_REPS,
-                        help="Replicate columns emitted per run.")
-    parser.add_argument("--extensions", nargs="+", default=list(DEFAULT_EXTENSIONS),
-                        help="Image file extensions to include.")
-    parser.add_argument("--id-regex", default=None,
-                        help="Regex to extract the plant ID; prefer a (?P<plant_id>...) group.")
-    parser.add_argument("--id-index", type=int, default=DEFAULT_ID_INDEX,
-                        help="Digit-run index used as the plant ID when no --id-regex is set.")
-    parser.add_argument("--no-save", action="store_true",
-                        help="Do not save YOLO annotated images (counts only).")
-    parser.add_argument("--no-excel", action="store_true",
-                        help="Skip the formatted Excel report (CSV outputs only).")
-    parser.add_argument("-v", "--verbose", action="store_true",
-                        help="Enable debug logging.")
+    parser.add_argument("-i", "--input", required=True, help="Root folder of images to process.")
+    parser.add_argument("-m", "--model", default=str(DEFAULT_MODEL_PATH), help="Path to YOLO weights (best.pt).")
+    parser.add_argument("-o", "--output", default=None, help="Output folder. Default: ./runs/detect/Batch_Run_<timestamp>.")
+    parser.add_argument("--area", type=float, default=DEFAULT_IMAGE_AREA_MM2, help="Imaged area per photo in mm^2.")
+    parser.add_argument("--conf", type=float, default=DEFAULT_CONF, help="YOLO confidence threshold.")
+    parser.add_argument("--imgsz", type=int, default=DEFAULT_IMGSZ, help="YOLO inference image size.")
+    parser.add_argument("--max-reps", type=int, default=DEFAULT_MAX_REPS, help="Replicate columns emitted per run.")
+    parser.add_argument("--extensions", nargs="+", default=list(DEFAULT_EXTENSIONS), help="Image file extensions.")
+    parser.add_argument("--id-regex", default=None, help="Regex to extract plant ID.")
+    parser.add_argument("--id-index", type=int, default=DEFAULT_ID_INDEX, help="Digit-run index for plant ID.")
+    parser.add_argument("--no-save", action="store_true", help="Do not save YOLO annotated images.")
+    parser.add_argument("--no-excel", action="store_true", help="Skip the formatted Excel report.")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging.")
     return parser.parse_args(argv)
 
 
 def build_config(args: argparse.Namespace) -> Config:
-    """Validate CLI arguments and assemble a :class:`Config`.
-
-    Raises:
-        FileNotFoundError: If the model or input path does not exist.
-        ValueError: If a numeric argument is out of range.
-    """
     model_path = Path(args.model).expanduser()
     if not model_path.is_file():
-        raise FileNotFoundError(f"Model weights not found: {model_path}")
+        raise FileNotFoundError(
+            f"Model weights not found: {model_path}. "
+            "Place best.pt in models/best.pt or pass --model path/to/best.pt."
+        )
 
     input_dir = Path(args.input).expanduser()
     if not input_dir.is_dir():
@@ -1060,7 +863,6 @@ def build_config(args: argparse.Namespace) -> Config:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """CLI entry point. Returns a process exit code."""
     args = parse_args(argv)
     setup_logging(args.verbose)
 
@@ -1078,7 +880,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except RuntimeError as exc:
         LOGGER.error("%s", exc)
         return 1
-    except Exception as exc:  # noqa: BLE001 - last-resort safety net
+    except Exception as exc:  # noqa: BLE001
         LOGGER.exception("Unexpected failure: %s", exc)
         return 1
 

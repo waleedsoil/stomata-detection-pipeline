@@ -1,0 +1,8 @@
+# YOLOv8 dataset configuration template for custom student annotations
+# Running `python dataset_tools.py split ...` generates an updated copy inside `student_dataset/data.yaml`.
+path: ./student_dataset
+train: images/train
+val: images/val
+
+nc: 1
+names: ['stomata']

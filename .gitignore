@@ -1,27 +1,18 @@
-Python caches
-
-pycache/
+__pycache__/
 *.py[cod]
 *$py.class
-
-Output directories
-
-runs/
-dataset/
-
-System files
-
-.DS_Store
-Thumbs.db
-
-Virtual environments
-
+.venv/
 venv/
 env/
-.venv/
-
-Log files and reports
-
+runs/
+student_dataset/
+visualized_labels/
+My_Experiment/
+.DS_Store
+Thumbs.db
 *.log
 *.csv
 *.xlsx
+!docs/figures/results.csv
+!sample_data/**
+!models/best.pt

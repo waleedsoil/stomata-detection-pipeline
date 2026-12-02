@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: "Automated Microscopic Stomata Detection Pipeline"
+message: "If you use this software, trained model, or teaching material in your research or coursework, please cite it using the metadata below."
+type: software
+authors:
+  - given-names: "Waleed"
+    family-names: "Ramzan"
+    orcid: "https://orcid.org/0009-0006-9274-645X"
+  - given-names: "Ahmad"
+    family-names: "Tariq"
+    orcid: "https://orcid.org/0009-0008-1066-5539"
+  - given-names: "Irsa"
+    family-names: "Ejaz"
+    orcid: "https://orcid.org/0000-0002-7622-9309"
+repository-code: "https://github.com/waleedsoil/stomata-detection-pipeline"
+keywords:
+  - stomata
+  - stomatal density
+  - plant phenotyping
+  - YOLOv8
+  - computer vision
+  - tropical agronomy
+license: MIT
+version: "1.0.0"
+date-released: "2026-12-02"
