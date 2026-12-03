@@ -1,3 +1,4 @@
+import smart_parser as sp
 #!/usr/bin/env python3
 """Batch stomata detection, density calculation, and reporting.
 
@@ -206,62 +207,74 @@ def discover_images(input_dir: Path, extensions: Sequence[str]) -> List[Tuple[st
 
 def process_images(
     config: Config,
-    model: "YOLO",
-    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    model,
+    progress_callback=None,
 ) -> List[ImageRecord]:
-    """Run inference over every image under config.input_dir."""
+    """Run YOLOv8 stomata detection across all micrographs resolved by smart_parser."""
+    id_regex = getattr(config, "id_regex", None)
+    raw_id_idx = getattr(config, "id_index", None)
+    # Only pass id_index if user explicitly changed it from default (-2)
+    id_index = raw_id_idx if (raw_id_idx is not None and raw_id_idx != -2) else None
+
+    items = sp.discover_and_parse_images(
+        config.input_dir,
+        id_regex=id_regex,
+        id_index=id_index,
+    )
+    if not items:
+        return []
+
+    annotated_dir = config.output_dir / "annotated"
+    if config.save_annotated:
+        annotated_dir.mkdir(parents=True, exist_ok=True)
+
     records: List[ImageRecord] = []
-    processed = skipped = 0
-    items = discover_images(config.input_dir, config.extensions)
+    skipped = 0
     total = len(items)
 
-    for idx, (root, fname) in enumerate(items, start=1):
+    for idx, item in enumerate(items, start=1):
         if progress_callback is not None:
-            progress_callback(idx, total, fname)
-
-        file_path = os.path.join(root, fname)
-        experiment, run_name, target_dir = _resolve_group(
-            root, config.input_dir, config.output_dir
-        )
-
+            progress_callback(idx, total, item.path.name)
         try:
-            results = model.predict(
-                source=file_path,
+            res_list = model.predict(
+                source=str(item.path),
                 conf=config.conf,
-                save=config.save_annotated,
-                imgsz=config.imgsz,
-                project=str(target_dir.parent),
-                name=target_dir.name,
-                exist_ok=True,
                 verbose=False,
             )
-            count = _count_detections(results)
-        except Exception as exc:  # noqa: BLE001
+            count = 0
+            ann_path_str = ""
+            if res_list:
+                r0 = res_list[0]
+                count = int(len(r0.boxes)) if r0.boxes is not None else 0
+                if config.save_annotated:
+                    safe_rel = "_".join(item.path.relative_to(config.input_dir).parts)
+                    ann_file = annotated_dir / safe_rel
+                    r0.save(filename=str(ann_file))
+                    ann_path_str = str(ann_file)
+
+            logging.info(
+                "[%s | %s | plant %s] %s -> %d stomata",
+                item.experiment,
+                item.run_name,
+                item.plant_id,
+                item.path.name,
+                count,
+            )
+            records.append(
+                ImageRecord(
+                    experiment=item.experiment,
+                    plant_id=item.plant_id,
+                    run_name=item.run_name,
+                    count=count,
+                    image_path=str(item.path),
+                    annotated_path=ann_path_str,
+                )
+            )
+        except Exception as exc:
             skipped += 1
-            LOGGER.error("Prediction failed for %s: %s", file_path, exc)
-            continue
+            logging.error("Failed to process %s: %s", item.path, exc)
 
-        annotated_file = ""
-        if config.save_annotated:
-            candidate = target_dir / fname
-            if candidate.exists():
-                annotated_file = str(candidate)
-            else:
-                stem_matches = list(target_dir.glob(f"{Path(fname).stem}.*"))
-                if stem_matches:
-                    annotated_file = str(stem_matches[0])
-
-        plant_id = extract_plant_id(fname, config.id_regex, config.id_index)
-        records.append(
-            ImageRecord(experiment, plant_id, run_name, count, file_path, annotated_file)
-        )
-        processed += 1
-        LOGGER.info(
-            "[%s | %s | plant %s] %s -> %d stomata",
-            experiment, run_name, plant_id, fname, count,
-        )
-
-    LOGGER.info("Processed %d image(s); skipped %d.", processed, skipped)
+    logging.info("Processed %d image(s); skipped %d.", len(records), skipped)
     return records
 
 
