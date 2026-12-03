@@ -74,7 +74,7 @@ def list_images_in_folder(folder: Path) -> List[Path]:
         return []
     files: List[Path] = []
     for p in sorted(folder.rglob("*")):
-        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in cs.IMAGE_EXTS:
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in getattr(cs, "IMAGE_EXTS", {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}):
             files.append(p)
     return files
 

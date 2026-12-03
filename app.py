@@ -886,7 +886,7 @@ def tab_label_and_train_studio(params: dict) -> None:
 
     image_files = sorted(
         p for p in ws["images"].iterdir()
-        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in cs.IMAGE_EXTS
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in getattr(cs, "IMAGE_EXTS", {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"})
     )
     label_files = sorted(
         p for p in ws["labels"].glob("*.txt")
