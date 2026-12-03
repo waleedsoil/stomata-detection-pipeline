@@ -126,15 +126,10 @@ def _infer_flat_folder_runs(stems: Sequence[str]) -> Dict[str, str]:
 
 
 def _extract_meaningful_numbers(stem: str) -> List[int]:
-    """Extract integer groups while ignoring microscope magnification tags like 20x or 40x."""
-    nums: List[int] = []
-    for m in re.finditer(r"(?<![a-zA-Z0-9])0*(\d+)(?![xX]\b)", stem):
-        # Also handle prefixes directly attached to digits like image0323 or Plant071
-        nums.append(int(m.group(1)))
-    if not nums:
-        for m in re.finditer(r"0*(\d+)(?![xX]\b)", stem):
-            nums.append(int(m.group(1)))
-    return nums
+    """Extract all integer groups (including attached prefixes like image244) while ignoring magnifications (20x, 40x)."""
+    # Strip standalone magnification tokens such as _40x or -20X before scanning digits
+    cleaned = re.sub(r"(?:^|(?<=[_\-\s]))\d+[xX](?=$|[_\-\s])", "", stem)
+    return [int(m.group(1)) for m in re.finditer(r"0*(\d+)", cleaned)]
 
 
 def _parse_group_filenames(
