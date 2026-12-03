@@ -1,4 +1,3 @@
-import smart_parser as sp
 #!/usr/bin/env python3
 """Batch stomata detection, density calculation, and reporting.
 
@@ -16,6 +15,7 @@ Authors & Credits (CRediT)
 """
 
 from __future__ import annotations
+import smart_parser as sp
 
 import argparse
 import logging
