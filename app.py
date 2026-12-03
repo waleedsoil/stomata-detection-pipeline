@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Stomata Studio -- Visual Streamlit interface for stomata detection, labeling & training.
+"""Stomata Studio -- Visual Streamlit interface for stomata detection, factorial stats & training.
 
-Wraps `count_stomata.py`, `dataset_tools.py`, LabelImg, and Ultralytics YOLOv8
-into a zero-command-line web app for students, agronomists, and researchers.
+Wraps `count_stomata.py`, `dataset_tools.py`, `factorial_analysis.py`, LabelImg,
+and Ultralytics YOLOv8 into a zero-command-line web app for students and researchers.
 
 Authors & Credits (CRediT)
 --------------------------
@@ -29,6 +29,7 @@ import torch
 
 import count_stomata as cs
 import dataset_tools as dt
+import factorial_analysis as fa
 
 REPO_ROOT = Path(__file__).resolve().parent
 DEMO_DIR = REPO_ROOT / "sample_data" / "Demo_Experiment"
@@ -149,7 +150,7 @@ def _save_uploaded_files(
 def render_sidebar() -> dict:
     """Render shared inference parameters in the sidebar."""
     st.sidebar.title("🔬 Stomata Studio")
-    st.sidebar.caption("YOLOv8 Microscopic Stomata Detection & Density Pipeline")
+    st.sidebar.caption("YOLOv8 Stomata Detection, Factorial Stats & Training")
 
     if "active_model_path" not in st.session_state:
         st.session_state["active_model_path"] = str(cs.DEFAULT_MODEL_PATH)
@@ -207,11 +208,11 @@ def render_sidebar() -> dict:
 
 
 def tab_batch_counter(params: dict) -> None:
-    """Main inference tab: run batch stomata counting and download Excel/CSV."""
+    """Fast inference tab: count stomata across 1 folder or 500+ peels and export Excel/CSV."""
     st.header("Batch Stomata Counter & Density Report")
     st.write(
-        "Count stomata across leaf micrographs, calculate stomatal density (stomata/mm²), "
-        "inspect bounding-box detections, and download a formatted multi-sheet Excel report."
+        "Fast density counting for large photo sets (e.g., 500 peels in one folder) or pre-grouped runs. "
+        "Uncheck **Save & Preview Annotated Micrographs** in the sidebar for maximum speed on hundreds of photos."
     )
 
     if "batch_folder" not in st.session_state:
@@ -244,7 +245,7 @@ def tab_batch_counter(params: dict) -> None:
             folder_str = st.text_input(
                 "Folder Path Containing Leaf Micrographs",
                 value=st.session_state["batch_folder"],
-                help="Supports nested Experiment/Treatment subfolders or a flat folder of images.",
+                help="Supports a flat folder of 500 photos or nested Experiment/Treatment subfolders.",
             )
             st.session_state["batch_folder"] = folder_str
         with fc2:
@@ -420,13 +421,445 @@ def tab_batch_counter(params: dict) -> None:
                         )
 
 
+def tab_factorial_studio(params: dict) -> None:
+    """JASP-style 1-way & 2-way factorial folder mapper, naming-scheme parser & ANOVA studio."""
+    st.header("Factorial Design & Statistical Analysis (JASP-Style)")
+    st.write(
+        "Map your treatment folders directly to experimental factors (no manual file renaming needed) "
+        "or parse structured filenames, then run automated stomata counting, **Type III ANOVA**, "
+        "**interaction plots**, and **biological trend interpretation**."
+    )
+
+    design_type = st.radio(
+        "1. Select Experimental Design",
+        options=[
+            "2-Way Factorial Design (Factor A × Factor B — e.g., 2 × 2 = 4 folders)",
+            "1-Way Design (Single Factor — e.g., 2 to 6 treatment folders)",
+        ],
+        horizontal=True,
+    )
+    is_two_way = design_type.startswith("2-Way")
+
+    d1, d2 = st.columns(2)
+    with d1:
+        factor_a_name = st.text_input("Factor A Name", value="Nitrogen")
+        levels_a_raw = st.text_input(
+            "Factor A Levels (comma-separated)",
+            value="Low_N, High_N",
+            help="Enter 2 or more levels separated by commas.",
+        )
+    with d2:
+        if is_two_way:
+            factor_b_name = st.text_input("Factor B Name", value="Water")
+            levels_b_raw = st.text_input(
+                "Factor B Levels (comma-separated)",
+                value="Control, Drought",
+                help="Enter 2 or more levels separated by commas.",
+            )
+        else:
+            factor_b_name = None
+            levels_b_raw = ""
+
+    levels_a = [x.strip() for x in levels_a_raw.split(",") if x.strip()] or ["Level_1", "Level_2"]
+    levels_b = (
+        ([x.strip() for x in levels_b_raw.split(",") if x.strip()] or ["Level_1", "Level_2"])
+        if is_two_way
+        else ["All"]
+    )
+
+    input_mode = st.radio(
+        "2. How Are Your Photos Organized?",
+        options=[
+            "Point Each Factor Cell to Its Folder (JASP-Style — Recommended)",
+            "Single Mixed Folder with Filename Naming Scheme (e.g., LowN_Drought_Plant01_1.jpg)",
+        ],
+        horizontal=True,
+    )
+
+    cell_specs: List[Dict[str, str]] = []
+    if is_two_way:
+        for fa_lvl in levels_a:
+            for fb_lvl in levels_b:
+                cell_specs.append({"fa": fa_lvl, "fb": fb_lvl})
+    else:
+        for fa_lvl in levels_a:
+            cell_specs.append({"fa": fa_lvl, "fb": "All"})
+
+    folder_mappings: List[Dict[str, Any]] = []
+    naming_cfg: Dict[str, Any] = {}
+
+    if input_mode.startswith("Point Each Factor"):
+        st.caption(
+            f"Your design has **{len(cell_specs)} treatment cells**. Point each cell to the folder carrying its peel photos "
+            "(or use **Auto-Fill from Parent Folder** if all treatment folders sit inside one parent folder)."
+        )
+
+        if st.button("🪄 Auto-Fill Cell Folders from One Parent Directory"):
+            parent_chosen = browse_folder_native("Select Parent Folder Containing Treatment Subfolders")
+            if parent_chosen:
+                subfolders = sorted(
+                    p for p in Path(parent_chosen).iterdir()
+                    if p.is_dir() and not p.name.startswith(".")
+                )
+                for idx, spec in enumerate(cell_specs):
+                    key_name = f"fac_cell_dir_{idx}_{spec['fa']}_{spec['fb']}"
+                    if idx < len(subfolders):
+                        st.session_state[key_name] = str(subfolders[idx])
+                st.rerun()
+
+        for idx, spec in enumerate(cell_specs):
+            key_name = f"fac_cell_dir_{idx}_{spec['fa']}_{spec['fb']}"
+            if key_name not in st.session_state:
+                st.session_state[key_name] = ""
+
+            c_lbl, c_path, c_btn = st.columns([2.2, 4.3, 1.0])
+            with c_lbl:
+                if is_two_way:
+                    st.markdown(f"**Cell {idx + 1}:** `{factor_a_name} = {spec['fa']}` × `{factor_b_name} = {spec['fb']}`")
+                else:
+                    st.markdown(f"**Group {idx + 1}:** `{factor_a_name} = {spec['fa']}`")
+                cur_p = Path(st.session_state[key_name]).expanduser() if st.session_state[key_name].strip() else None
+                n_imgs = len(fa.list_images_in_folder(cur_p)) if (cur_p and cur_p.is_dir()) else 0
+                st.caption(f"{n_imgs} photo(s) detected" if n_imgs else "No folder selected yet")
+            with c_path:
+                val_str = st.text_input(
+                    f"Folder for Cell {idx + 1}",
+                    value=st.session_state[key_name],
+                    label_visibility="collapsed",
+                    placeholder="Paste folder path or click Browse...",
+                    key=f"input_{key_name}",
+                )
+                st.session_state[key_name] = val_str
+            with c_btn:
+                if st.button("📂 Browse", key=f"btn_{key_name}", use_container_width=True):
+                    chosen = browse_folder_native(
+                        f"Select Photos for {spec['fa']}" + (f" x {spec['fb']}" if is_two_way else "")
+                    )
+                    if chosen:
+                        st.session_state[key_name] = chosen
+                        st.rerun()
+
+            folder_mappings.append(
+                {
+                    "fa": spec["fa"],
+                    "fb": spec["fb"],
+                    "folder": Path(st.session_state[key_name]).expanduser() if st.session_state[key_name].strip() else None,
+                }
+            )
+    else:
+        st.info(
+            "**Recommended Filename Naming Scheme:** `{FactorA}_{FactorB}_Plant{ID}_Rep{Rep}.jpg` "
+            "(for example: `LowN_Control_Plant01_1.jpg`, `HighN_Drought_Plant08_2.jpg`). "
+            "Multiple photos sharing the same `Plant ID` within a treatment are averaged automatically per plant."
+        )
+        if "mixed_factorial_folder" not in st.session_state:
+            st.session_state["mixed_factorial_folder"] = ""
+
+        mc1, mc2 = st.columns([4, 1])
+        with mc1:
+            m_str = st.text_input(
+                "Folder Containing All Named Micrographs",
+                value=st.session_state["mixed_factorial_folder"],
+            )
+            st.session_state["mixed_factorial_folder"] = m_str
+        with mc2:
+            st.write("")
+            st.write("")
+            if st.button("📂 Browse...", key="btn_mixed_fac", use_container_width=True):
+                chosen = browse_folder_native("Select Folder of Named Micrographs")
+                if chosen:
+                    st.session_state["mixed_factorial_folder"] = chosen
+                    st.rerun()
+
+        t1, t2, t3, t4, t5 = st.columns(5)
+        with t1:
+            delim = st.text_input("Separator", value="_")
+        with t2:
+            fa_idx = st.number_input(f"{factor_a_name} Position (0-based)", min_value=0, max_value=10, value=0)
+        with t3:
+            fb_idx = (
+                st.number_input(f"{factor_b_name} Position (0-based)", min_value=0, max_value=10, value=1)
+                if is_two_way
+                else None
+            )
+        with t4:
+            plant_idx = st.number_input("Plant ID Position", min_value=0, max_value=10, value=2 if is_two_way else 1)
+        with t5:
+            rep_idx = st.number_input("Replicate Position", min_value=0, max_value=10, value=3 if is_two_way else 2)
+
+        mixed_dir = Path(st.session_state["mixed_factorial_folder"]).expanduser() if st.session_state["mixed_factorial_folder"].strip() else None
+        naming_cfg = {
+            "folder": mixed_dir,
+            "delim": delim,
+            "fa_idx": int(fa_idx),
+            "fb_idx": int(fb_idx) if fb_idx is not None else None,
+            "plant_idx": int(plant_idx),
+            "rep_idx": int(rep_idx),
+        }
+
+        if mixed_dir and mixed_dir.is_dir():
+            sample_imgs = fa.list_images_in_folder(mixed_dir)[:6]
+            if sample_imgs:
+                preview_rows = []
+                for p in sample_imgs:
+                    parsed = fa.parse_filename_tokens(
+                        p.name,
+                        delimiter=delim,
+                        factor_a_idx=int(fa_idx),
+                        factor_b_idx=int(fb_idx) if fb_idx is not None else None,
+                        plant_id_idx=int(plant_idx),
+                        rep_idx=int(rep_idx),
+                    )
+                    row_p = {"Filename": p.name, factor_a_name: parsed["Factor_A"]}
+                    if is_two_way and factor_b_name:
+                        row_p[factor_b_name] = parsed["Factor_B"]
+                    row_p["Plant_ID"] = parsed["Plant_ID"]
+                    row_p["Replicate"] = parsed["Replicate"]
+                    preview_rows.append(row_p)
+                st.caption("Live Naming Scheme Preview (first 6 files):")
+                st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
+
+    err_bar_choice = st.selectbox("Plot Error Bars", options=["SE (Standard Error — JASP Default)", "SD (Standard Deviation)"], index=0)
+    err_mode = "SE" if err_bar_choice.startswith("SE") else "SD"
+
+    if st.button("🚀 Run Factorial Detection & Statistical Analysis", type="primary", use_container_width=True):
+        if not params["model_path"].is_file():
+            st.error(f"Model weights not found at `{params['model_path']}`.")
+            return
+
+        work_items: List[Dict[str, Any]] = []
+        if input_mode.startswith("Point Each Factor"):
+            for m in folder_mappings:
+                f_dir: Optional[Path] = m["folder"]
+                if f_dir is None or not f_dir.is_dir():
+                    st.error(f"Missing or invalid folder for `{m['fa']}`" + (f" × `{m['fb']}`" if is_two_way else "") + ".")
+                    return
+                imgs = fa.list_images_in_folder(f_dir)
+                if not imgs:
+                    st.error(f"No readable images found in `{f_dir}`.")
+                    return
+                for img_p in imgs:
+                    nums = [int(x) for x in __import__("re").findall(r"\d+", img_p.stem)]
+                    if len(nums) >= 2:
+                        pid, rep_lbl = str(nums[-2]), str(nums[-1])
+                    elif len(nums) == 1:
+                        pid, rep_lbl = str(nums[0]), "1"
+                    else:
+                        pid, rep_lbl = img_p.stem, "1"
+                    work_items.append(
+                        {
+                            "fa": m["fa"],
+                            "fb": m["fb"],
+                            "plant_id": pid,
+                            "rep": rep_lbl,
+                            "path": img_p,
+                        }
+                    )
+        else:
+            m_dir: Optional[Path] = naming_cfg.get("folder")
+            if m_dir is None or not m_dir.is_dir():
+                st.error("Please select a valid folder containing your named micrographs.")
+                return
+            imgs = fa.list_images_in_folder(m_dir)
+            if not imgs:
+                st.error(f"No readable images found in `{m_dir}`.")
+                return
+            for img_p in imgs:
+                parsed = fa.parse_filename_tokens(
+                    img_p.name,
+                    delimiter=naming_cfg["delim"],
+                    factor_a_idx=naming_cfg["fa_idx"],
+                    factor_b_idx=naming_cfg["fb_idx"],
+                    plant_id_idx=naming_cfg["plant_idx"],
+                    rep_idx=naming_cfg["rep_idx"],
+                )
+                work_items.append(
+                    {
+                        "fa": parsed["Factor_A"],
+                        "fb": parsed["Factor_B"],
+                        "plant_id": parsed["Plant_ID"],
+                        "rep": parsed["Replicate"],
+                        "path": img_p,
+                    }
+                )
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = REPO_ROOT / "runs" / "factorial" / f"Factorial_{stamp}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ann_dir = out_dir / "annotated"
+        if params["save_annotated"]:
+            ann_dir.mkdir(parents=True, exist_ok=True)
+
+        model = get_cached_model(str(params["model_path"]))
+        progress_bar = st.progress(0.0, text="Running YOLOv8 detection across experimental design...")
+        records: List[fa.FactorialImageRecord] = []
+
+        for idx, item in enumerate(work_items, start=1):
+            img_p: Path = item["path"]
+            progress_bar.progress(idx / len(work_items), text=f"Detecting {idx}/{len(work_items)}: {img_p.name}")
+            res_list = model.predict(source=str(img_p), conf=params["conf"], verbose=False)
+            count = 0
+            ann_path_str = ""
+            if res_list:
+                r0 = res_list[0]
+                count = int(len(r0.boxes)) if r0.boxes is not None else 0
+                if params["save_annotated"]:
+                    safe_name = f"{item['fa']}_{item['fb']}_{img_p.name}".replace(" ", "_")
+                    ann_file = ann_dir / safe_name
+                    r0.save(filename=str(ann_file))
+                    ann_path_str = str(ann_file)
+            records.append(
+                fa.FactorialImageRecord(
+                    factor_a=item["fa"],
+                    factor_b=item["fb"],
+                    plant_id=item["plant_id"],
+                    replicate_label=item["rep"],
+                    count=count,
+                    image_path=str(img_p),
+                    annotated_path=ann_path_str,
+                )
+            )
+
+        progress_bar.empty()
+        raw_df, plant_df = fa.aggregate_plant_level(
+            records,
+            image_area_mm2=params["image_area_mm2"],
+            factor_a_order=levels_a,
+            factor_b_order=levels_b if is_two_way else None,
+        )
+        desc = fa.compute_descriptives(plant_df, factor_a_name, factor_b_name if is_two_way else None)
+        anova_df, anova_info = fa.compute_anova_type3(plant_df, factor_a_name, factor_b_name if is_two_way else None)
+        interp_md = fa.generate_interpretation(
+            anova_info,
+            desc,
+            plant_df,
+            factor_a_name,
+            factor_b_name if is_two_way else None,
+        )
+        fig = fa.build_factorial_plots(
+            plant_df,
+            desc["cells"],
+            factor_a_name,
+            factor_b_name if is_two_way else None,
+            error_bar=err_mode,
+        )
+        excel_path = out_dir / "factorial_stomata_report.xlsx"
+        fa.export_factorial_excel(
+            output_path=excel_path,
+            anova_df=anova_df,
+            desc=desc,
+            plant_df=plant_df,
+            raw_df=raw_df,
+            interpretation_md=interp_md,
+            image_area_mm2=params["image_area_mm2"],
+            fig=fig,
+        )
+        plt.close(fig)
+
+        st.session_state["last_factorial"] = {
+            "factor_a_name": factor_a_name,
+            "factor_b_name": factor_b_name if is_two_way else None,
+            "is_two_way": is_two_way,
+            "err_mode": err_mode,
+            "raw_df": raw_df,
+            "plant_df": plant_df,
+            "desc": desc,
+            "anova_df": anova_df,
+            "anova_info": anova_info,
+            "interp_md": interp_md,
+            "excel_path": str(excel_path),
+        }
+
+    if "last_factorial" in st.session_state:
+        fres = st.session_state["last_factorial"]
+        raw_df: pd.DataFrame = fres["raw_df"]
+        plant_df: pd.DataFrame = fres["plant_df"]
+        desc: Dict[str, pd.DataFrame] = fres["desc"]
+        anova_df: pd.DataFrame = fres["anova_df"]
+
+        st.divider()
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Total Photos", len(raw_df))
+        m2.metric("Biological Replicates (Plants)", len(plant_df))
+        m3.metric("Treatment Cells", len(desc["cells"]))
+        m4.metric("Grand Mean Density (/mm²)", f"{plant_df['Density'].mean():.1f}")
+
+        dl1, dl2 = st.columns(2)
+        xl_f = Path(fres["excel_path"])
+        if xl_f.is_file():
+            dl1.download_button(
+                "📥 Download JASP-Style Factorial Excel Report (.xlsx)",
+                data=xl_f.read_bytes(),
+                file_name="factorial_stomata_report.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+        dl2.download_button(
+            "📥 Download Plant-Level Tidy Data for JASP / R (.csv)",
+            data=plant_df.to_csv(index=False).encode("utf-8"),
+            file_name="factorial_plant_level_data.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+        st.subheader("ANOVA — Stomatal Density (Type III Sum of Squares)")
+        if not anova_df.empty:
+            st.dataframe(anova_df, use_container_width=True, hide_index=True)
+        else:
+            st.warning(fres["anova_info"].get("reason", "ANOVA could not be computed."))
+
+        st.subheader("Descriptives — Treatment Combinations")
+        st.dataframe(desc["cells"], use_container_width=True, hide_index=True)
+
+        if fres["is_two_way"] and fres["factor_b_name"]:
+            mc_a, mc_b = st.columns(2)
+            with mc_a:
+                st.caption(f"Marginal Means — {fres['factor_a_name']}")
+                st.dataframe(desc["marginal_a"], use_container_width=True, hide_index=True)
+            with mc_b:
+                st.caption(f"Marginal Means — {fres['factor_b_name']}")
+                st.dataframe(desc["marginal_b"], use_container_width=True, hide_index=True)
+
+        st.subheader("Descriptives & Interaction Plots")
+        fig_live = fa.build_factorial_plots(
+            plant_df,
+            desc["cells"],
+            fres["factor_a_name"],
+            fres["factor_b_name"],
+            error_bar=fres["err_mode"],
+        )
+        st.pyplot(fig_live)
+        plt.close(fig_live)
+
+        st.subheader("Statistical & Biological Interpretation")
+        st.info(fres["interp_md"])
+
+
 def tab_label_and_train_studio(params: dict) -> None:
-    """Unified parent-folder workspace for LabelImg annotation, QC, splitting & training."""
+    """Unified parent-folder workspace for LabelImg annotation, QC, training & fit diagnosis."""
     st.header("LabelImg & Custom Model Training Studio")
     st.write(
-        "Choose **one parent project directory** below. Stomata Studio automatically creates and links "
-        "`raw_images/`, `raw_labels/`, `classes.txt`, `visualized_labels/`, `yolo_dataset/`, and `trained_models/`."
+        "Only needed if your species or microscope setup causes missed detections with `models/best.pt`. "
+        "Choose **one parent project directory**—Stomata Studio builds every folder automatically."
     )
+
+    with st.expander("🎓 Student Guide: When to Train, How to Label & How to Read Fit Charts", expanded=False):
+        st.markdown(
+            """
+1. **How Many Images to Label (The 20% / 10% / 70% Rule):**
+   * If you have **100 new micrographs**, you do **not** label all 100. Pick **30 representative photos** across all treatments, label them in LabelImg, and split them into **20 Training (20%) + 10 Validation (10%)**. After verifying model fit, run inference on the remaining **70 unlabeled photos (70%)** in Tab 1 or Tab 2.
+2. **Golden Rules Inside LabelImg (Zero Mistakes):**
+   * Ensure the left toolbar format button reads **YOLO** (not PascalVOC).
+   * Draw tight boxes around the outer guard-cell complex (**shortcut: `W`**).
+   * Follow one consistent rule for stomata cut off at image borders (e.g., box only stomata $>50\%$ inside the frame).
+   * Save every image (**`Ctrl+S` / `Cmd+S`**) and advance with **`D`**.
+3. **How to Read Your Model's Fit Charts:**
+   * **`results.png` (Loss Curves):** Both `train/box_loss` and `val/box_loss` should drop smoothly and flatten together. If `train/box_loss` drops while `val/box_loss` climbs upward, the model is overfitting (rely on `best.pt`, which saves the lowest-validation-loss epoch).
+   * **`mAP@50` vs. `mAP@50-95`:** Aim for **`mAP@50 > 0.90`** for accurate stomata counting. `mAP@50-95` measures box tightness.
+   * **`confusion_matrix.png`:** High numbers in the **background row** = missed stomata (lower `Confidence Threshold`). High numbers in the **background column** = debris/cell corners flagged as stomata (raise `Confidence Threshold`).
+   * **`BoxF1_curve.png`:** The peak of the F1 curve shows the optimal `Confidence Threshold` slider value for your new model.
+"""
+        )
 
     if "project_parent_dir" not in st.session_state:
         st.session_state["project_parent_dir"] = str(Path.home() / "Desktop" / "Stomata_Training_Project")
@@ -564,11 +997,17 @@ def tab_label_and_train_studio(params: dict) -> None:
                     st.error(f"Installation failed:\n{proc.stderr[-600:]}")
 
     st.divider()
-    st.subheader("Step 2: Verify Labels & Build 80/20 Train/Val Dataset")
+    st.subheader("Step 2: Verify Labels & Build Train / Validation Split")
 
     vc1, vc2, vc3 = st.columns([2, 1, 1])
     with vc1:
-        val_ratio = st.slider("Validation Split Fraction", min_value=0.10, max_value=0.40, value=0.20, step=0.05)
+        val_ratio = st.slider(
+            "Validation Split Fraction (e.g., 0.20 = 80/20, 0.33 = 20 train / 10 val)",
+            min_value=0.10,
+            max_value=0.40,
+            value=0.20,
+            step=0.05,
+        )
     with vc2:
         seed = st.number_input("Random Seed", min_value=0, max_value=99999, value=42, step=1)
     with vc3:
@@ -596,7 +1035,7 @@ def tab_label_and_train_studio(params: dict) -> None:
                 )
                 st.session_state["last_split"] = split_res
             else:
-                st.warning("Need at least 2 images to create a train/val split.")
+                st.warning("Need at least 2 labeled images to create a train/val split.")
         except Exception as exc:
             st.error(f"Verification/split failed: {exc}")
 
@@ -624,26 +1063,26 @@ def tab_label_and_train_studio(params: dict) -> None:
     if "last_split" in st.session_state:
         split_res = st.session_state["last_split"]
         st.success(
-            f"80/20 dataset ready at `{split_res['output_dir']}` "
+            f"Train/Val dataset ready at `{split_res['output_dir']}` "
             f"(**{split_res['train_count']} train** / **{split_res['val_count']} val** images)."
         )
 
     st.divider()
-    st.subheader("Step 3: Train / Fine-Tune YOLOv8 & Inspect Model Fit")
+    st.subheader("Step 3: Train / Fine-Tune YOLOv8 & Diagnose Model Fit")
 
     tc1, tc2, tc3, tc4 = st.columns(4)
     with tc1:
         base_choice = st.selectbox(
             "Starting Weights",
             options=[
-                "Fine-tune current best.pt (Recommended)",
-                "Train fresh yolov8n.pt",
+                "Fine-tune current best.pt (Recommended for 20–100 images)",
+                "Train fresh yolov8n.pt (For 200+ images)",
             ],
         )
     with tc2:
-        epochs = st.number_input("Epochs", min_value=5, max_value=500, value=50, step=5)
+        epochs = st.number_input("Epochs (passes over dataset)", min_value=5, max_value=500, value=50, step=5)
     with tc3:
-        imgsz = st.selectbox("Image Size", options=[640, 800, 1024], index=0)
+        imgsz = st.selectbox("Image Size (px)", options=[640, 800, 1024], index=0)
     with tc4:
         run_tag = st.text_input("Model Run Name", value=f"stomata_v_{datetime.now().strftime('%m%d_%H%M')}")
 
@@ -693,31 +1132,29 @@ def tab_label_and_train_studio(params: dict) -> None:
         best_pt = Path(tr["best_pt"])
 
         if best_pt.is_file():
-            if st.button("✅ Activate This Trained Model in Batch Counter", use_container_width=True):
+            if st.button("✅ Activate This Trained Model Across Stomata Studio", use_container_width=True):
                 st.session_state["active_model_path"] = str(best_pt)
                 st.success(f"Active model switched to `{best_pt}`!")
                 st.rerun()
 
         res_csv = run_dir / "results.csv"
         if res_csv.is_file():
-            df = pd.read_csv(res_csv)
-            df.columns = [c.strip() for c in df.columns]
-            last = df.iloc[-1]
+            diag = fa.diagnose_training_fit(res_csv)
             f1, f2, f3, f4 = st.columns(4)
-            if "metrics/precision(B)" in df.columns:
-                f1.metric("Precision", f"{last['metrics/precision(B)']:.3f}")
-            if "metrics/recall(B)" in df.columns:
-                f2.metric("Recall", f"{last['metrics/recall(B)']:.3f}")
-            if "metrics/mAP50(B)" in df.columns:
-                f3.metric("mAP@50", f"{last['metrics/mAP50(B)']:.3f}")
-            if "metrics/mAP50-95(B)" in df.columns:
-                f4.metric("mAP@50-95", f"{last['metrics/mAP50-95(B)']:.3f}")
+            f1.metric("Best Precision", f"{diag['precision']:.3f}")
+            f2.metric("Best Recall", f"{diag['recall']:.3f}")
+            f3.metric("Best mAP@50", f"{diag['map50']:.3f}")
+            f4.metric("Best mAP@50-95", f"{diag['map50_95']:.3f}")
+
+            st.subheader("Automated Fit & Diagnostic Readout")
+            for note in diag["notes"]:
+                st.markdown(note)
 
         fit_figs = [
-            ("Training & Validation Loss Curves", run_dir / "results.png"),
-            ("Confusion Matrix", run_dir / "confusion_matrix.png"),
-            ("F1-Confidence Curve", run_dir / "BoxF1_curve.png"),
-            ("Validation Predictions", run_dir / "val_batch0_pred.jpg"),
+            ("Training & Validation Loss Curves (results.png)", run_dir / "results.png"),
+            ("Confusion Matrix (confusion_matrix.png)", run_dir / "confusion_matrix.png"),
+            ("F1-Confidence Curve (BoxF1_curve.png)", run_dir / "BoxF1_curve.png"),
+            ("Validation Predictions (val_batch0_pred.jpg)", run_dir / "val_batch0_pred.jpg"),
         ]
         fcols = st.columns(2)
         for idx, (title, p) in enumerate(fit_figs):
@@ -737,18 +1174,12 @@ def tab_benchmarks() -> None:
 
     csv_path = FIGURES_DIR / "results.csv"
     if csv_path.is_file():
-        df = pd.read_csv(csv_path)
-        df.columns = [c.strip() for c in df.columns]
-        last = df.iloc[-1]
+        diag = fa.diagnose_training_fit(csv_path)
         m1, m2, m3, m4 = st.columns(4)
-        if "metrics/precision(B)" in df.columns:
-            m1.metric("Precision", f"{last['metrics/precision(B)']:.3f}")
-        if "metrics/recall(B)" in df.columns:
-            m2.metric("Recall", f"{last['metrics/recall(B)']:.3f}")
-        if "metrics/mAP50(B)" in df.columns:
-            m3.metric("mAP@50", f"{last['metrics/mAP50(B)']:.3f}")
-        if "metrics/mAP50-95(B)" in df.columns:
-            m4.metric("mAP@50-95", f"{last['metrics/mAP50-95(B)']:.3f}")
+        m1.metric("Precision", f"{diag['precision']:.3f}")
+        m2.metric("Recall", f"{diag['recall']:.3f}")
+        m3.metric("mAP@50", f"{diag['map50']:.3f}")
+        m4.metric("mAP@50-95", f"{diag['map50_95']:.3f}")
 
     fig_specs = [
         ("Training & Validation Curves", FIGURES_DIR / "results.png"),
@@ -766,27 +1197,18 @@ def tab_benchmarks() -> None:
 
 def tab_guide() -> None:
     """Quick classroom guide and CRediT attribution."""
-    st.header("Classroom Quick-Start Guide & Citation")
-    st.subheader("1. Organizing Your Experiment Folder")
-    st.write("Group your micrographs by experiment and treatment/run:")
-    st.code(
-        "My_Experiment/\n"
-        "├── Control/\n"
-        "│   ├── Plant01_1.jpg\n"
-        "│   └── Plant01_2.jpg\n"
-        "└── Drought_Stress/\n"
-        "    ├── Plant02_1.jpg\n"
-        "    └── Plant02_2.jpg",
-        language="text",
-    )
+    st.header("Student Workflow Guide & Citation")
     st.markdown(
         r"""
-* **Plant ID Extraction:** By default, the pipeline reads the second-to-last number group in each filename (`Plant01_1.jpg` → Plant `1`, replicate `1`) and averages all replicates per plant.
+### 1. Choosing the Right Tab for Your Experiment
+* **📊 Factorial Design & Stats (JASP-Style):** Use when you have **1-way or 2-way treatments** (e.g., 4 folders for a $2 \times 2$ design) and want automated folder-to-factor mapping, plant-level averaging, **Type III ANOVA**, **interaction plots**, and plain-English interpretation.
+* **🔬 Batch Counter & Density:** Use when you have a large folder of peels (e.g., **500 photos**) and simply need fast per-image and per-plant stomatal density ($\text{stomata/mm}^2$) tables.
+* **🏷️ LabelImg & Training Studio:** Use only when working with a new plant species or microscope magnification where `models/best.pt` misses stomata. Label **20% training + 10% validation** images, train, verify fit, and apply the new weights to the remaining **70% unlabeled** images.
 
 ### 2. Calibrating Microscope Field Area ($\text{mm}^2$)
 Measure the width and height of your microscope's field of view using a stage micrometer slide:
 $$\text{Field Area (mm}^2\text{)} = \text{Width (mm)} \times \text{Height (mm)}$$
-Enter that value in the sidebar (`Microscope Field Area (mm²)`) or edit cell `B4` in the generated Excel report (`stomata_density_report.xlsx`) to automatically rescale all density values.
+Enter that value in the sidebar (`Microscope Field Area (mm²)`) before running detection.
 
 ### 3. Authors & Contributors (CRediT)
 * **Waleed Ramzan** — Lead Developer (*Conceptualization, Software, Methodology, Data Curation, Validation, Visualization*) — ORCID: `0009-0006-9274-645X`
@@ -798,21 +1220,24 @@ Enter that value in the sidebar (`Microscope Field Area (mm²)`) or edit cell `B
 
 def main() -> None:
     params = render_sidebar()
-    t1, t2, t3, t4 = st.tabs(
+    t1, t2, t3, t4, t5 = st.tabs(
         [
             "🔬 Batch Counter & Density",
+            "📊 Factorial Design & Stats",
             "🏷️ LabelImg & Training Studio",
-            "📊 Model Benchmarks",
-            "📖 Guide & Citation",
+            "📈 Model Benchmarks",
+            "📖 Student Guide & Citation",
         ]
     )
     with t1:
         tab_batch_counter(params)
     with t2:
-        tab_label_and_train_studio(params)
+        tab_factorial_studio(params)
     with t3:
-        tab_benchmarks()
+        tab_label_and_train_studio(params)
     with t4:
+        tab_benchmarks()
+    with t5:
         tab_guide()
 
 
