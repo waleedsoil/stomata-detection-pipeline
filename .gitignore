@@ -16,3 +16,5 @@ Thumbs.db
 !docs/figures/results.csv
 !sample_data/**
 !models/best.pt
+dataset/
+archive_outputs/
