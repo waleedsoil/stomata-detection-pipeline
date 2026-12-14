@@ -115,22 +115,57 @@ The values are live formulas. Designs with two factors or repeated measures over
 stomata validate my_photos my_labels
 ```
 
-Label about 20 photos by hand first (see below). `validate` reports the mean error per photo, its direction, and how many photos are within one stoma.
+Label about 20 photos by hand first (steps 1 to 3 below, without `stomata draft`). `validate` reports the mean error per photo, its direction, and how many photos are within one stoma.
 
 ## Train it on your own species
+
+Put the photos you will train on in one folder, here `my_photos`. Keep the photos you use for `validate` in a different folder and never train on them.
+
+### 1. Make the labels folder
+
+Create a folder `my_labels`, and in it a text file `classes.txt` with one line:
+
+```
+stomata
+```
+
+### 2. Draw the boxes
 
 ```bash
 uvx --from labelimgplusplus labelimgpp my_photos my_labels/classes.txt my_labels
 ```
 
-Set the save format to **YOLO**. To correct the model's guesses instead of starting from nothing, run `stomata draft my_photos my_labels` first (not for photos you will use with `validate`).
+In the labelling window:
+
+- **File** menu: change the save format until it says **YOLO** (Ctrl+Y, on a Mac Cmd+Y). It starts as PascalVOC.
+- Right-hand panel: tick **Use default label** and choose `stomata`.
+- **View** menu: tick **Save on Navigate**.
+- Press **W** and drag a box around each stoma, including those cut off at the edge. **D** goes to the next photo.
+
+To start from the model's guesses instead of empty photos, run `stomata draft my_photos my_labels` before this step, then correct its boxes. Do not do this for `validate` photos.
+
+### 3. Check the labels
 
 ```bash
 stomata check my_photos my_labels
+```
+
+It draws your boxes into a `label_check` folder.
+
+### 4. Split and train
+
+```bash
 stomata split my_photos my_labels -o yolo_dataset
 ```
 
-`split` prints the `yolo detect train` command to run next. Use the resulting `best.pt` with `stomata count ... -m best.pt`.
+`split` prints a `yolo detect train` command. Run it. Training on a laptop without a graphics card is slow; when it ends it prints where it saved `best.pt`.
+
+### 5. Use your model
+
+```bash
+stomata validate my_test_photos my_test_labels -m path/to/best.pt
+stomata count ClassPhotos --area 0.48 -m path/to/best.pt
+```
 
 ## Development
 
