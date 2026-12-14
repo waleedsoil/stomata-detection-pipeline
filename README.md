@@ -23,7 +23,7 @@ It runs on your own computer, from a terminal.
 2. Open a new terminal and install the counter. It downloads several hundred MB, so do this on a good connection.
 
    ```bash
-   uv tool install --with-executables-from ultralytics git+https://github.com/waleedsoil/stomata-detection-pipeline@v2.0.0
+   uv tool install --with-executables-from ultralytics https://github.com/waleedsoil/stomata-detection-pipeline/archive/refs/tags/v2.0.1.zip
    ```
 
    If the terminal then says `stomata` is not found, run `uv tool update-shell` and open a new terminal.
