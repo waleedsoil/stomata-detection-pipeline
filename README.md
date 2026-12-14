@@ -182,6 +182,14 @@ stomata validate my_test_photos my_test_labels -m path/to/best.pt
 stomata count ClassPhotos --area 0.48 -m path/to/best.pt
 ```
 
+### Comparing retraining recipes
+
+If you have only a few hand-labelled photos, this trains five models, each scored on photos it did not see, then one final model on everything (run from a clone of this repository):
+
+```bash
+uv run python scripts/cross_validate.py my_test_photos my_test_labels --extra my_photos my_labels
+```
+
 ## Development
 
 ```bash
