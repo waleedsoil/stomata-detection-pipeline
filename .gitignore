@@ -1,20 +1,18 @@
 __pycache__/
 *.py[cod]
-*$py.class
 .venv/
-venv/
-env/
-runs/
-student_dataset/
-visualized_labels/
-My_Experiment/
+dist/
 .DS_Store
 Thumbs.db
 *.log
 *.csv
 *.xlsx
-!docs/figures/results.csv
 !sample_data/**
-!models/best.pt
+# local data and results
 dataset/
+runs/
 archive_outputs/
+stomata_results_*/
+*_results_*/
+yolo_dataset/
+label_check/

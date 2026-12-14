@@ -1,32 +1,13 @@
-#!/usr/bin/env python3
-"""Dataset quality-control and 80/20 train/val splitting utilities for YOLOv8.
-
-Provides two student-friendly workflows (usable via CLI or Stomata Studio):
-1. `verify`: Validates YOLO `.txt` bounding-box annotations against leaf
-   micrographs, flags missing/malformed labels, and renders green ground-truth
-   overlays into `visualized_labels/` for visual inspection before training.
-2. `split`: Reproducibly splits paired images and YOLO labels into an 80/20
-   `train`/`val` directory tree and generates a ready-to-train `data.yaml`.
-
-Authors & Credits (CRediT)
---------------------------
-- Waleed Ramzan (Lead Developer -- Conceptualization, Software, Methodology,
-  Data Curation, Validation, Visualization)
-- Ahmad Tariq (Supporting Developer -- Software, Initial Model Training)
-- Irsa Ejaz (Principal Investigator -- Supervision, Resources, Review)
-"""
+"""Check YOLO labels, draft them with the model, and split them for training."""
 
 from __future__ import annotations
 
-import argparse
 import random
 import shutil
-import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Tuple
 
-IMAGE_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
-
+from .names import IMAGE_EXTS
 
 def list_images(images_dir: Path) -> List[Path]:
     """Return sorted image paths inside `images_dir`."""
@@ -34,7 +15,7 @@ def list_images(images_dir: Path) -> List[Path]:
         raise FileNotFoundError(f"Images folder not found: {images_dir}")
     return sorted(
         p for p in images_dir.iterdir()
-        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in IMAGE_EXTENSIONS
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in IMAGE_EXTS
     )
 
 
@@ -71,7 +52,7 @@ def parse_yolo_label_file(label_path: Path) -> Tuple[List[Tuple[int, float, floa
 def verify_labels(
     images_dir: Path,
     labels_dir: Path,
-    output_dir: Optional[Path] = Path("visualized_labels"),
+    output_dir: Optional[Path] = Path("label_check"),
     save_overlays: bool = True,
 ) -> Dict[str, object]:
     """Audit YOLO labels and optionally draw ground-truth boxes on images."""
@@ -83,17 +64,12 @@ def verify_labels(
         raise ValueError(f"No images found in {images_dir}")
 
     cv2 = None
-    if save_overlays:
-        try:
-            import cv2 as _cv2
-            cv2 = _cv2
-        except ImportError as exc:
-            raise RuntimeError(
-                "opencv-python is required to draw label overlays. "
-                "Install it with `pip install opencv-python`."
-            ) from exc
-        if output_dir is not None:
-            output_dir.mkdir(parents=True, exist_ok=True)
+    if save_overlays and output_dir is not None:
+        if output_dir.resolve() == images_dir.resolve():
+            raise ValueError("The overlay folder is the photo folder; the originals would be overwritten.")
+        import cv2
+
+        output_dir.mkdir(parents=True, exist_ok=True)
 
     missing_labels: List[str] = []
     empty_labels: List[str] = []
@@ -172,10 +148,28 @@ def write_data_yaml(dataset_dir: Path, class_name: str = "stomata") -> Path:
     return yaml_path
 
 
+SPLIT_MARKER = ".stomata-split"
+
+
+def _clear_previous_split(output_dir: Path, sources: Tuple[Path, Path]) -> None:
+    """Remove an earlier split so train and val cannot overlap. Deletes nothing it did not write."""
+    targets = [output_dir / kind / subset for kind in ("images", "labels") for subset in ("train", "val")]
+    for source in sources:
+        if any(source.resolve().is_relative_to((output_dir / kind).resolve()) for kind in ("images", "labels")):
+            raise ValueError(f"{source} is inside the output folder; choose another -o.")
+    used = [t for t in targets if t.is_dir() and any(t.iterdir())]
+    if used and not (output_dir / SPLIT_MARKER).is_file():
+        raise ValueError(f"{used[0]} already has files this tool did not write; choose an empty -o folder.")
+    for target in targets:
+        if target.is_dir():
+            shutil.rmtree(target)
+        target.with_suffix(".cache").unlink(missing_ok=True)
+
+
 def split_dataset(
     images_dir: Path,
     labels_dir: Path,
-    output_dir: Path = Path("student_dataset"),
+    output_dir: Path = Path("yolo_dataset"),
     val_ratio: float = 0.2,
     seed: int = 42,
 ) -> Dict[str, object]:
@@ -211,6 +205,8 @@ def split_dataset(
     val_pairs = paired[:n_val]
     train_pairs = paired[n_val:]
 
+    _clear_previous_split(output_dir, (images_dir, labels_dir))
+
     for subset, pairs in (("train", train_pairs), ("val", val_pairs)):
         img_dst = output_dir / "images" / subset
         lbl_dst = output_dir / "labels" / subset
@@ -221,6 +217,7 @@ def split_dataset(
             shutil.copy2(lbl_src, lbl_dst / lbl_src.name)
 
     yaml_path = write_data_yaml(output_dir)
+    (output_dir / SPLIT_MARKER).write_text("Written by `stomata split`; safe to rebuild.\n", encoding="utf-8")
     return {
         "total_paired": len(paired),
         "train_count": len(train_pairs),
@@ -231,71 +228,31 @@ def split_dataset(
     }
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Verify YOLO stomata labels and split datasets into train/val.",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-    )
-    sub = parser.add_subparsers(dest="command", required=True)
+def draft_labels(images_dir: Path, labels_dir: Path, model, conf: float = 0.35) -> Dict[str, int]:
+    """Write model detections as starting labels. Existing files are never touched.
 
-    p_ver = sub.add_parser("verify", help="Check YOLO labels and render bounding-box overlays.")
-    p_ver.add_argument("--images", required=True, help="Folder of leaf images.")
-    p_ver.add_argument("--labels", required=True, help="Folder of YOLO .txt label files.")
-    p_ver.add_argument("--out", default="visualized_labels", help="Output folder for box overlays.")
-    p_ver.add_argument("--no-overlays", action="store_true", help="Skip saving annotated preview images.")
+    A photo with no detection gets no file: an empty one would teach "no stomata here".
+    """
+    images = list_images(images_dir)
+    labels_dir.mkdir(parents=True, exist_ok=True)
+    classes = labels_dir / "classes.txt"
+    if not classes.is_file():
+        classes.write_text("stomata\n", encoding="utf-8")
 
-    p_spl = sub.add_parser("split", help="Split paired images + labels into 80/20 train/val.")
-    p_spl.add_argument("--images", required=True, help="Folder of leaf images.")
-    p_spl.add_argument("--labels", required=True, help="Folder of YOLO .txt label files.")
-    p_spl.add_argument("--out", default="student_dataset", help="Output dataset directory.")
-    p_spl.add_argument("--val-ratio", type=float, default=0.2, help="Validation fraction (0-1).")
-    p_spl.add_argument("--seed", type=int, default=42, help="Random seed for reproducible split.")
-
-    return parser.parse_args(argv)
-
-
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = parse_args(argv)
-    try:
-        if args.command == "verify":
-            summary = verify_labels(
-                images_dir=Path(args.images).expanduser(),
-                labels_dir=Path(args.labels).expanduser(),
-                output_dir=Path(args.out).expanduser(),
-                save_overlays=not args.no_overlays,
-            )
-            print(f"Images scanned : {summary['total_images']}")
-            print(f"Matched labels : {summary['matched_labels']}")
-            print(f"Total stomata  : {summary['total_boxes']}")
-            if summary["missing_labels"]:
-                print(f"Missing labels : {len(summary['missing_labels'])} -> {summary['missing_labels'][:5]}")
-            if summary["empty_labels"]:
-                print(f"Empty labels   : {len(summary['empty_labels'])} -> {summary['empty_labels'][:5]}")
-            if summary["malformed_files"]:
-                print(f"Malformed files: {summary['malformed_files']}")
-            if summary["output_dir"]:
-                print(f"Overlays saved : {summary['output_dir']}")
-            return 0
-
-        if args.command == "split":
-            summary = split_dataset(
-                images_dir=Path(args.images).expanduser(),
-                labels_dir=Path(args.labels).expanduser(),
-                output_dir=Path(args.out).expanduser(),
-                val_ratio=args.val_ratio,
-                seed=args.seed,
-            )
-            print(f"Paired samples : {summary['total_paired']}")
-            print(f"Train / Val    : {summary['train_count']} / {summary['val_count']}")
-            print(f"Dataset config : {summary['yaml_path']}")
-            if summary["skipped_unlabeled"]:
-                print(f"Skipped (no txt): {len(summary['skipped_unlabeled'])}")
-            return 0
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
-        sys.stderr.write(f"[dataset_tools] Error: {exc}\n")
-        return 2
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    result = {"drafted": 0, "kept": 0, "nothing_found": 0}
+    for image in images:
+        target = labels_dir / f"{image.stem}.txt"
+        if target.is_file():
+            result["kept"] += 1
+            continue
+        boxes = model.predict(source=str(image), conf=conf, verbose=False)[0].boxes
+        if boxes is None or len(boxes) == 0:
+            result["nothing_found"] += 1
+            continue
+        lines = [
+            f"{int(cls)} {x:.6f} {y:.6f} {w:.6f} {h:.6f}"
+            for cls, (x, y, w, h) in zip(boxes.cls.tolist(), boxes.xywhn.tolist())
+        ]
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        result["drafted"] += 1
+    return result

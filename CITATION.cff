@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "Automated Microscopic Stomata Detection Pipeline"
+title: "Stomata counter"
 message: "If you use this software, trained model, or teaching material in your research or coursework, please cite it using the metadata below."
 type: software
 authors:
@@ -19,7 +19,7 @@ keywords:
   - plant phenotyping
   - YOLOv8
   - computer vision
-  - tropical agronomy
-license: MIT
-version: "1.0.0"
-date-released: "2026-12-02"
+  - plant physiology
+license: AGPL-3.0-only
+version: "2.0.0"
+date-released: "2026-12-14"

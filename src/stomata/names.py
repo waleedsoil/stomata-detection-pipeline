@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Self-adapting folder hierarchy and filename parser for stomata batch runs."""
+"""Read experiment, run, plant and replicate from folder and file names."""
 
 from __future__ import annotations
 
@@ -10,6 +9,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+# Formats people do bring along but the model cannot read; reported, never skipped silently.
+UNSUPPORTED_EXTS = {".heic", ".heif", ".dng", ".raw", ".cr2", ".nef", ".arw", ".webp", ".gif", ".czi", ".nd2"}
 
 GENERIC_ROOT_NAMES = {
     "unlabel",
@@ -79,17 +80,20 @@ def natural_sort_key(text: str) -> List[object]:
     return [int(p) if p.isdigit() else p.lower() for p in parts]
 
 
-def collect_image_paths(input_dir: Path) -> List[Path]:
-    """Recursively find all readable micrograph paths while ignoring hidden/macOS metadata files."""
+def collect_image_paths(
+    input_dir: Path, exts: set = IMAGE_EXTS, exclude: Optional[Path] = None
+) -> List[Path]:
+    """Files under input_dir with the given extensions, hidden files and `exclude` left out."""
     if not input_dir.is_dir():
         return []
+    skip = exclude.resolve() if exclude else None
     files = [
         p
         for p in input_dir.rglob("*")
         if p.is_file()
         and not p.name.startswith(".")
-        and not p.name.startswith("._")
-        and p.suffix.lower() in IMAGE_EXTS
+        and p.suffix.lower() in exts
+        and not (skip and p.resolve().is_relative_to(skip))
     ]
     return sorted(files, key=lambda p: natural_sort_key(str(p.relative_to(input_dir))))
 
@@ -126,20 +130,35 @@ def _infer_flat_folder_runs(stems: Sequence[str]) -> Dict[str, str]:
 
 
 def _extract_meaningful_numbers(stem: str) -> List[int]:
-    """Extract all integer groups (including attached prefixes like image244) while ignoring magnifications (20x, 40x)."""
-    # Strip standalone magnification tokens such as _40x or -20X before scanning digits
-    cleaned = re.sub(r"(?:^|(?<=[_\-\s]))\d+[xX](?=$|[_\-\s])", "", stem)
+    """All integers in a name (image244 -> 244), without magnifications and session labels."""
+    # Drop tokens such as _40x, -20X, exp3 or day-2: they are never plant numbers.
+    cleaned = re.sub(
+        r"(?:^|(?<=[_\-\s]))(?:\d+x|(?:exp|experiment|run|day|trial|set)[-_ ]?\d+)(?=$|[_\-\s])",
+        "",
+        stem,
+        flags=re.IGNORECASE,
+    )
     return [int(m.group(1)) for m in re.finditer(r"0*(\d+)", cleaned)]
+
+
+def _looks_like_date(n: int) -> bool:
+    return 1900 <= n <= 2100 or n >= 100000
+
+
+def compile_id_regex(id_regex: Optional[str]) -> Optional[re.Pattern]:
+    if not id_regex:
+        return None
+    try:
+        return re.compile(id_regex)
+    except re.error as exc:
+        raise ValueError(f"--id-regex {id_regex!r} is not a valid pattern: {exc}") from exc
 
 
 def _parse_group_filenames(
     paths: Sequence[Path],
-    id_regex: Optional[str] = None,
-    id_index: Optional[int] = None,
+    compiled_rx: Optional[re.Pattern] = None,
 ) -> Dict[Path, Tuple[str, str]]:
     """Infer (plant_id, replicate) across a batch of filenames within one experiment/run."""
-    compiled_rx = re.compile(id_regex) if id_regex else None
-
     # 1. Extract numbers per stem & detect batch-constant numbers (dates, session codes)
     per_file_nums: Dict[Path, List[int]] = {}
     num_doc_freq: Counter[int] = Counter()
@@ -159,14 +178,18 @@ def _parse_group_filenames(
     for p in paths:
         stem = p.stem
 
-        # Explicit user regex override
+        # Explicit user regex override: group "plant_id", else the first group, else the whole match
         if compiled_rx is not None:
             m = compiled_rx.search(stem)
             if m:
-                pid = m.group("plant_id") if "plant_id" in m.groupdict() else m.group(1)
-                pid_clean = str(int(pid)) if pid.isdigit() else pid
-                results[p] = (pid_clean, "1")
-                continue
+                if "plant_id" in compiled_rx.groupindex:
+                    pid = m.group("plant_id")
+                else:
+                    pid = m.group(1) if compiled_rx.groups else m.group(0)
+                if pid:
+                    tail = re.search(r"[-_ ]0*(\d+)$", stem[m.end():])
+                    results[p] = (str(int(pid)) if pid.isdigit() else pid, tail.group(1) if tail else "1")
+                    continue
 
         # Explicit keyword tags (e.g., Plant071_Rep1, P71_FOV2)
         m_plant = re.search(
@@ -181,22 +204,19 @@ def _parse_group_filenames(
         )
         if m_plant:
             pid_clean = str(int(m_plant.group(1)))
-            rep_clean = str(int(m_rep.group(1))) if m_rep else "1"
+            # "Plant01_2": no keyword, so take the number that follows the plant number
+            tail = m_rep or re.search(r"[-_ ]0*(\d+)$", stem[m_plant.end():])
+            rep_clean = str(int(tail.group(1))) if tail else "1"
             results[p] = (pid_clean, rep_clean)
             continue
 
-        # Batch-cleaned numeric groups
+        # Numbers shared by most files are noise (dates, session codes), but a plant photographed
+        # many times also repeats, so a number is only dropped if plant and replicate remain.
         raw_nums = per_file_nums[p]
-        nums = [n for n in raw_nums if n not in constant_nums] or raw_nums
-
-        if id_index is not None and nums:
-            try:
-                pid_clean = str(nums[id_index])
-                rep_clean = str(nums[-1]) if len(nums) >= 2 and id_index != -1 else "1"
-                results[p] = (pid_clean, rep_clean)
-                continue
-            except IndexError:
-                pass
+        nums = [n for n in raw_nums if not (n in constant_nums and _looks_like_date(n))] or raw_nums
+        trimmed = [n for n in nums if n not in constant_nums]
+        if len(trimmed) >= 2:
+            nums = trimmed
 
         if len(nums) >= 2:
             # e.g., 071-1.tif -> (71, 1), image0323-2.tif -> (323, 2)
@@ -220,14 +240,15 @@ def _parse_group_filenames(
 def discover_and_parse_images(
     input_dir: Path,
     id_regex: Optional[str] = None,
-    id_index: Optional[int] = None,
+    exclude: Optional[Path] = None,
 ) -> List[ParsedImageItem]:
     """Automatically resolve Experiment, Run_Name, Plant_ID, and Replicate for any folder structure."""
-    files = collect_image_paths(input_dir)
+    compiled_rx = compile_id_regex(id_regex)
+    files = collect_image_paths(input_dir, exclude=exclude)
     if not files:
         return []
 
-    root_name = input_dir.name or "Experiment"
+    root_name = input_dir.resolve().name or "Experiment"
     root_is_generic = root_name.lower() in GENERIC_ROOT_NAMES
 
     rel_dirs = [p.relative_to(input_dir).parts[:-1] for p in files]
@@ -272,7 +293,7 @@ def discover_and_parse_images(
 
     parsed_ids: Dict[Path, Tuple[str, str]] = {}
     for _, grp_paths in grouped_paths.items():
-        parsed_ids.update(_parse_group_filenames(grp_paths, id_regex=id_regex, id_index=id_index))
+        parsed_ids.update(_parse_group_filenames(grp_paths, compiled_rx))
 
     items = [
         ParsedImageItem(
