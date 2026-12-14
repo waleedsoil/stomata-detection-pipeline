@@ -52,9 +52,10 @@ def iou(a, b) -> float:
     return both / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - both) if both else 0.0
 
 
-def score(model, photo: Path, label: Path, imgsz: int) -> tuple:
+def score(model, photo: Path, label: Path) -> tuple:
     """(counted by hand, counted by the model, boxes that match)."""
-    result = model.predict(str(photo), conf=DEFAULT_CONF, imgsz=imgsz, verbose=False)[0]
+    # No imgsz here: each model predicts at the size it was trained at, as `stomata count` does.
+    result = model.predict(str(photo), conf=DEFAULT_CONF, verbose=False)[0]
     height, width = result.orig_shape
     boxes, errors = parse_yolo_label_file(label)
     if errors:
@@ -139,12 +140,12 @@ def main() -> None:
         return out / "runs" / name / "weights" / "last.pt"
 
     current = load_model(BUNDLED)
-    results = {p: {"current": score(current, p, t, args.imgsz)} for p, t in test.items()}
+    results = {p: {"current": score(current, p, t)} for p, t in test.items()}
     for number, group in enumerate(groups, 1):
         train_set = {p: t for p, t in test.items() if p not in group} | extra
         model = load_model(train(f"fold{number}", train_set, {p: test[p] for p in group}))
         for p in group:
-            results[p].update(new=score(model, p, test[p], args.imgsz), fold=number)
+            results[p].update(new=score(model, p, test[p]), fold=number)
     everything = test | extra
     shutil.copy(train("final", everything, everything), out / "final_model.pt")
 
