@@ -109,7 +109,22 @@ The values are live formulas. Designs with two factors or repeated measures over
 
 ## How accurate is it?
 
-**Not yet measured on photos the model has not seen.** The bundled model was trained on very few images from one species and one microscope, and the scores published with earlier versions appear to have been measured on the training images. Treat its counts as a first pass until you have checked it on your own material:
+On 20 photos that were not used for training, with 561 stomata counted by hand:
+
+| Measure | Result |
+| --- | --- |
+| Mean error per photo | 0.75 stomata |
+| Mean percent error | 2.9% |
+| Bias (model minus hand count) | +0.35 stomata per photo |
+| Photos within one stoma | 17 of 20 |
+
+Read these with their limits:
+
+- The photos come from one experiment and one microscope, and are not public.
+- The bundled model was trained on very few images from one species.
+- The hand counts were revised after comparing them with the model's detections, which can favour the model.
+
+Check it on your own material before relying on the counts:
 
 ```bash
 stomata validate my_photos my_labels
