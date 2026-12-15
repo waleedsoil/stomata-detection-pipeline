@@ -1,5 +1,7 @@
 # Stomata counter
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25247901.svg)](https://doi.org/10.5281/zenodo.25247901)
+
 Counts stomata in photos of leaf epidermal impressions or peels and reports stomatal density (stomata/mm²) as an Excel workbook with statistics, CSV tables and a results page that shows every photo with the detected stomata boxed.
 
 It runs on your own computer, from a terminal.
@@ -204,7 +206,7 @@ uv run stomata count sample_data/Demo_Experiment --area 0.48
 - **Ahmad Tariq**, supporting developer: software, initial model training. ORCID [0009-0008-1066-5539](https://orcid.org/0009-0008-1066-5539)
 - **Irsa Ejaz**, principal investigator: supervision, resources, review. ORCID [0000-0002-7622-9309](https://orcid.org/0000-0002-7622-9309)
 
-To cite the software, use **Cite this repository** on GitHub.
+To cite the software, use **Cite this repository** on GitHub, or the DOI [10.5281/zenodo.25247901](https://doi.org/10.5281/zenodo.25247901), which always points to the latest version.
 
 ## Licence
 
