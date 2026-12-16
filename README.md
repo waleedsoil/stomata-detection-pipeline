@@ -1,66 +1,128 @@
+<div align="center">
+
 # Stomata counter
 
+**Count stomata in leaf photos and get stomatal density with statistics, on your own computer.**
+
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25247901.svg)](https://doi.org/10.5281/zenodo.25247901)
+[![Release](https://img.shields.io/github/v/release/waleedsoil/stomata-detection-pipeline)](https://github.com/waleedsoil/stomata-detection-pipeline/releases/latest)
+[![Tests](https://github.com/waleedsoil/stomata-detection-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/waleedsoil/stomata-detection-pipeline/actions/workflows/ci.yml)
+[![Licence](https://img.shields.io/badge/licence-AGPL--3.0-blue)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
-Counts stomata in photos of leaf epidermal impressions or peels and reports stomatal density (stomata/mm²) as an Excel workbook with statistics, CSV tables and a results page that shows every photo with the detected stomata boxed.
+<a href="#1-install"><img src="https://img.shields.io/badge/Quick_start-1F6B45?style=for-the-badge" alt="Quick start"></a>
+<a href="docs/Stomata_Student_Guide.pdf"><img src="https://img.shields.io/badge/Student_guide_(PDF)-1F6B45?style=for-the-badge" alt="Student guide (PDF)"></a>
+<a href="https://github.com/waleedsoil/stomata-detection-pipeline/releases/latest"><img src="https://img.shields.io/badge/Download-1F6B45?style=for-the-badge" alt="Download"></a>
+<a href="#authors-credit"><img src="https://img.shields.io/badge/Cite-1F6B45?style=for-the-badge" alt="Cite"></a>
 
-It runs on your own computer, from a terminal.
+<img src="docs/example.jpg" alt="A leaf impression photo, and the same photo with each detected stoma boxed" width="900">
 
-## Install (once, before class)
+<sub>One of the sample photos: as taken (left) and as counted (right).</sub>
 
-1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+</div>
 
-   macOS or Linux:
+You give it photos of leaf epidermal impressions or peels. It gives you:
 
-   ```bash
-   curl -LsSf https://astral.sh/uv/install.sh | sh
-   ```
+| Output | What you get |
+| :--- | :--- |
+| **Results page** | Every photo with the detected stomata boxed, counts, flags and mean density per group |
+| **Excel workbook** | Density (stomata/mm²) per plant, summary statistics, t-test or ANOVA, run settings |
+| **CSV tables** | Ready for R, JASP or SPSS |
 
-   Windows (PowerShell):
+Nothing is uploaded. The photos stay on your computer.
 
-   ```powershell
-   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-   ```
+**Contents:** [Install](#1-install) · [Photos](#2-arrange-your-photos) · [Count](#3-count) · [Correct](#4-check-and-correct) · [Results](#5-read-your-results) · [Problems](#6-if-something-goes-wrong) · [Accuracy](#how-accurate-is-it) · [Training](#train-it-on-your-own-species)
 
-2. Open a new terminal and install the counter. It downloads several hundred MB, so do this on a good connection.
+---
 
-   ```bash
-   uv tool install --with-executables-from ultralytics https://github.com/waleedsoil/stomata-detection-pipeline/archive/refs/tags/v2.0.1.zip
-   ```
+## 1. Install
 
-   If the terminal then says `stomata` is not found, run `uv tool update-shell` and open a new terminal.
+Once, before class. Open a terminal: on Windows press the Windows key and type **PowerShell**; on a Mac press Cmd + Space and type **Terminal**.
 
-## Count your photos
+**A. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)**, then close the terminal and open a new one.
 
-### 1. Arrange them
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+macOS or Linux:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+**B. Install the counter.** It downloads several hundred MB, so use a good connection.
+
+```bash
+uv tool install --with-executables-from ultralytics https://github.com/waleedsoil/stomata-detection-pipeline/archive/refs/tags/v2.0.1.zip
+```
+
+**C. Check it.** This prints the version number.
+
+```bash
+stomata --version
+```
+
+> [!TIP]
+> If `stomata` is not found, run `uv tool update-shell` and open a new terminal.
+
+## 2. Arrange your photos
 
 One folder per treatment or run. Name each photo `plant_replicate`:
 
 ```
 ClassPhotos/
 ├── Control/
-│   ├── P01_1.jpg
-│   └── P01_2.jpg
+│   ├── P01_1.jpg      plant 1, photo 1
+│   └── P01_2.jpg      plant 1, photo 2
 └── Drought/
-    ├── P02_1.jpg
+    ├── P02_1.jpg      plant 2, photo 1
     └── P02_2.jpg
 ```
 
 JPG, PNG, TIFF and BMP work. HEIC (the iPhone default) does not: set the camera to "Most Compatible" or export as JPG. Files it cannot read are listed, not silently skipped.
 
-### 2. Know your field area
+> [!IMPORTANT]
+> You need the **field area**: the area of leaf visible in one photo, in mm² (width × height of the field of view, measured with a stage micrometer). It is different for every microscope, camera and magnification, and every density depends on it.
 
-The area of leaf visible in one photo, in mm²: width × height of the field of view, measured with a stage micrometer. It is different for every microscope, camera and magnification, and every density depends on it.
+## 3. Count
 
-### 3. Run it
+```bash
+stomata
+```
 
-Type `stomata`, press Enter, and answer the questions. Or in one line:
+| It asks | You do |
+| :--- | :--- |
+| Photo folder | Drag the folder into the terminal and press Enter |
+| Leaf area in one photo, in mm^2 | Type your field area, for example `0.48` |
+| Same plants measured in two runs? | `n` if each folder has different plants |
+
+Or in one line:
 
 ```bash
 stomata count ClassPhotos --area 0.48
 ```
 
 The results page opens when it is done.
+
+## 4. Check and correct
+
+The model is not perfect, so look at the boxes. Photos under **Check these** come first: nothing found, or replicates of one plant differing by more than 25%.
+
+1. Open `images.xlsx` in the results folder.
+2. Type the right number into `corrected_count`, or fix `plant`, `run` or `replicate` if a file name was read wrongly.
+3. Save and close Excel.
+4. Rebuild the reports:
+
+```bash
+stomata report path/to/results
+```
+
+The model is not run again, and your corrections are kept.
+
+## 5. Read your results
 
 | File in the results folder | What it is |
 | :--- | :--- |
@@ -70,21 +132,7 @@ The results page opens when it is done.
 | `density_by_run_tidy.csv` | One row per plant and run, for R, JASP or SPSS |
 | `master_density_log_WIDE.csv` | One row per plant with runs side by side |
 
-### 4. Check and correct
-
-Look at the photos listed under **Check these**: nothing found, or replicates of one plant differing by more than 25%.
-
-Open `images.xlsx`. Type the right number into `corrected_count`, or fix `plant`, `run` or `replicate` if a file name was read wrongly. Save, close Excel, then:
-
-```bash
-stomata report path/to/results
-```
-
-The model is not run again, and your corrections are kept.
-
-## Statistics in the workbook
-
-Replicates are averaged first, so each plant counts once.
+Replicates are averaged first, so **n is the number of plants**, not photos.
 
 | You have | The `Summary` sheet shows |
 | :--- | :--- |
@@ -93,9 +141,23 @@ Replicates are averaged first, so each plant counts once.
 | The same plants measured twice (`--paired`) | Paired t-test |
 | Three or more groups | One-way ANOVA (no post-hoc test) |
 
+A p-value under 0.05 means a difference this large would be unlikely if the treatments were really the same. It does not say how large or important the difference is.
+
 The values are live formulas. Designs with two factors or repeated measures over three or more runs are not covered; load the tidy CSV into JASP or R.
 
-## Options
+## 6. If something goes wrong
+
+| You see | Do this |
+| :--- | :--- |
+| `stomata` is not found | Open a new terminal. Still not found: run `uv tool update-shell`, then open another |
+| `No photos found` | Choose the folder that contains the treatment folders |
+| `NOT COUNTED` and a file name | The file is damaged or an unsupported type such as HEIC. Save it as JPG |
+| `Cannot write ...` | A results file is open in Excel. Close it and run again |
+| `already holds results` | Choose another `-o` folder, or use `stomata report` to rebuild |
+| Counts wrong on every photo | Check focus and magnification, and [measure the accuracy](#how-accurate-is-it) on your material |
+
+<details>
+<summary><b>All options</b></summary>
 
 | Option | Meaning |
 | :--- | :--- |
@@ -108,6 +170,10 @@ The values are live formulas. Designs with two factors or repeated measures over
 | `--no-images` | Do not save the boxed photos |
 
 `stomata <command> --help` lists everything.
+
+</details>
+
+---
 
 ## How accurate is it?
 
@@ -132,9 +198,12 @@ Check it on your own material before relying on the counts:
 stomata validate my_photos my_labels
 ```
 
-Label about 20 photos by hand first (steps 1 to 3 below, without `stomata draft`). `validate` reports the mean error per photo, its direction, and how many photos are within one stoma.
+Label about 20 photos by hand first (training steps 1 to 3 below, without `stomata draft`). `validate` reports the mean error per photo, its direction, and how many photos are within one stoma.
 
 ## Train it on your own species
+
+<details>
+<summary><b>Label, train and use your own model</b></summary>
 
 Put the photos you will train on in one folder, here `my_photos`. Keep the photos you use for `validate` in a different folder and never train on them.
 
@@ -191,6 +260,10 @@ If you have only a few hand-labelled photos, this trains five models, each score
 ```bash
 uv run python scripts/cross_validate.py my_test_photos my_test_labels --extra my_photos my_labels
 ```
+
+</details>
+
+---
 
 ## Development
 
